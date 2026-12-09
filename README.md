@@ -12,12 +12,14 @@ copy (the translated code, the program, texture packs) stays on your machine; pl
 
 - **Sharp at any resolution:** 480p up to 4K, with up to 8x anti-aliasing and 16x anisotropic filtering.
 - **Widescreen races:** 16:9, 21:9 or 32:9, with more of the mountain on the sides and the HUD at the screen's
-  edges. Menus stay 4:3 between side bars, as they were drawn.
+  edges (text across the middle, such as the event clock, stays in the middle). Menus stay 4:3 between side bars,
+  as they were drawn.
 - **Ink & Color** (optional): richer colours and black ink outlines on the 3D world, for a comic-book look.
 - **CRT TV shader** (optional), for the old-television look.
 - **Upscaled textures** (optional): an AI-upscaled copy of the game's textures, made from your own copy.
 - **Shop preview** (optional): in the shops, highlighting an entry shows it on your rider without pressing A.
 - Up to 4 controllers (any controller SDL knows), or the keyboard. Saving and loading work as on the Xbox.
+- Fullscreen, including Steam Deck's Game Mode.
 - A settings window (the launcher) for all of the above.
 
 ![The rider up close: blocky at 480p, smooth at 1080p, and with ink outlines](docs/screenshots/zoom-rider.jpg)
@@ -41,7 +43,9 @@ copy (the translated code, the program, texture packs) stays on your machine; pl
 ## What works
 
 Tested on Fedora 44 with an AMD RX 6800 XT: the menus, The Tour, Quick Play races, the shops, controllers and
-keyboard, music and sound, saving and loading.
+keyboard, music and sound, saving and loading. Also played on a Steam Deck in Game Mode, from the portable folder
+(see [Play on another computer](#play-on-another-computer)): fullscreen on its 16:10 screen and on an external
+monitor.
 
 Not supported yet:
 
@@ -61,7 +65,7 @@ setup script uses it.
 ### 2. Build
 
 ```bash
-git clone https://github.com/Raajik/SSXOnTour-recomp.git ssxot-recomp
+git clone https://github.com/fedetammaro/SSXOnTour-recomp.git ssxot-recomp
 cd ssxot-recomp
 scripts/linux-setup.sh /path/to/your/game/files
 ```
@@ -91,6 +95,9 @@ tools/play.sh             # or start the game straight away
 | F11 or Alt+Enter | Fullscreen | F3 | FPS counter |
 
 **Saves** go to `~/.local/share/xboxrecomp/UDATA/45410082/`.
+
+**Fullscreen:** on by default in the launcher ("Fullscreen"); F11 or Alt+Enter switches in the game. `tools/play.sh`
+starts in a window unless you set `RECOMP_FULLSCREEN=1`.
 
 **Widescreen:** "Aspect ratio" in the launcher. Auto follows your monitor, then the window's shape when you resize
 it; "4:3 (original)" turns it off. Without the launcher: `RECOMP_WIDESCREEN=16:9 tools/play.sh` (or `21:9`, `32:9`,
