@@ -188,21 +188,30 @@ Defaults, as in the launcher today: resolution 0, aspect 0, hud_edges 1, fullscr
 the three strengths 4. Short texts: `AUTO 480P 720P 1080P 1440P 2160P`; `AUTO 16:9 21:9 32:9 4:3`; `OFF 2X 4X 8X`;
 `TRILINEAR 4X 8X 16X`; `OFF ON`; `0% 25% 50% 75% 100%`.
 
-- [ ] **Step 1: Write the failing test** `tests/settings_test.c`, style of `mods_list_test.c`, asserting:
+- [x] **Step 1: Write the failing test** `tests/settings_test.c`, style of `mods_list_test.c`, asserting:
   - a missing file gives 0 and the defaults above
   - `msaa=1` loads as 1; `msaa=99`, `msaa=-1` and `msaa=abc` load as 2
   - set `SET_MSAA` to 3 and save: `msaa=3`, and `game_dir`, `log_level` and `my_key=x` are still there
   - a key changed on disk after loading survives a save that did not touch it
   - in a directory without write permission: `settings_save()` is 0 and the file's bytes are unchanged (skipped for root)
   - `settings_load_env()` with `RECOMP_MSAA=8` gives index 3
-- [ ] **Step 2:** Add the target and run it. Expected: FAIL to link.
-- [ ] **Step 3:** Implement. Saving re-reads the file, merges the changed rows, writes `<path>.tmp`, then renames it.
-- [ ] **Step 4:** Make `launcher_sdl.c` use it and delete its own tables and ini code. Pass two new variables to the game: `RECOMP_SETTINGS_INI` (full path) and `RECOMP_RES_AUTO` (the display height it already computes).
-- [ ] **Step 5:** Run ctest. Expected: all pass.
-- [ ] **Step 6:** With a copy of a real `launcher.ini`, run the old and the new launcher with `--play` and a fake game program that prints its environment. Expected: the same `RECOMP_*` values plus the two new ones, and the same ini contents.
-- [ ] **Step 7:** Commit: `Settings: one table and launcher.ini reader for launcher and game`
+- [x] **Step 2:** Add the target and run it. Expected: FAIL to link.
+- [x] **Step 3:** Implement. Saving re-reads the file, merges the changed rows, writes `<path>.tmp`, then renames it.
+- [x] **Step 4:** Make `launcher_sdl.c` use it and delete its own tables and ini code. Pass two new variables to the game: `RECOMP_SETTINGS_INI` (full path) and `RECOMP_RES_AUTO` (the display height it already computes).
+- [x] **Step 5:** Run ctest. Expected: all pass.
+- [x] **Step 6:** With a copy of a real `launcher.ini`, run the old and the new launcher with `--play` and a fake game program that prints its environment. Expected: the same `RECOMP_*` values plus the two new ones, and the same ini contents.
+- [x] **Step 7:** Commit: `Settings: one table and launcher.ini reader for launcher and game`
 
 `src/launcher/launcher.c` (Windows) keeps its own tables: it cannot be built or tested here.
+
+**Result (2026-12-10): done.** Saving edits the file line by line, so comments, other sections and unknown keys stay. A
+file that exists but cannot be read is never replaced. With `--play`, the old and the new launcher give the game the same
+`RECOMP_*` values plus the two new ones; 600 scripted clicks in the window draw the same frames. Two wanted differences:
+a bad number now becomes the default (the old launcher passed nothing and kept it), and a key missing from the file is
+added in another order.
+
+For Task 6: `src/settings.c` is not in the game's sources yet. Without `RECOMP_FULLSCREEN`, `settings_load_env()` says
+off, as the game does.
 
 ---
 
