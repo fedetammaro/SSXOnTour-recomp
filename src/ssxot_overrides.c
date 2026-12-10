@@ -9,6 +9,7 @@
  * the way recomp_manual.c does: the registers are thread-local, and a plain
  * `extern uint32_t g_eax` names the TLS template, not the running thread's copy.
  */
+#include "gfx_menu.h"
 #include "log.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -243,6 +244,16 @@ void sub_00095210(void)
     uint32_t a1 = MEM32(g_esp + 4), a2 = MEM32(g_esp + 8);
     sub_00095210_gen();
     save_trace("IsMemCardDirtyFlag", a1, a2);
+}
+
+/* Fills the menus' `Options` object (thiscall, no arguments) with the game's
+ * functions; ours go in after them (gfx_menu.c). */
+extern void sub_0009D060_gen(void);
+void sub_0009D060(void)
+{
+    uint32_t options = g_ecx;
+    sub_0009D060_gen();
+    gfx_menu_register(options);
 }
 
 /* The storage thread's result posts (RECOMP_SAVE_TRACE=1): thiscall on the

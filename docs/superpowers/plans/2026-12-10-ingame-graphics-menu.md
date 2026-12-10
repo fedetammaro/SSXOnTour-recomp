@@ -91,16 +91,26 @@ Facts, read from the disassembly:
 Decisions: the addresses given to the game are `0x00094ED4`, `0x00094ED5`, `0x00094ED6`, padding bytes inside its
 code that are never a function. Names and texts are written on the guest stack for the call, since the game copies them.
 
-- [ ] **Step 1:** In `src/ssxot_overrides.c`, wrap `sub_0009D060` the way `sub_00094560` is: call `sub_0009D060_gen()`, then `gfx_menu_register` with the `ecx` saved before the call.
-- [ ] **Step 2:** In `recomp_lookup_manual`, return `gfx_menu_lookup(xbox_va)` when it is not NULL.
-- [ ] **Step 3:** Implement the three functions over one fixed in-memory row, `1080P/1440P/2160P`. Log each call at DEBUG with its arguments. Each returns like a game function: result in `g_eax`, `g_esp += 4`.
-- [ ] **Step 4:** Run `scripts/regen.sh`, then build. Expected: builds; `grep -c "sub_0009D060_gen" src/recomp/gen/recomp_0020.c` is at least 1.
-- [ ] **Step 5:** In the scratchpad (not the repo), extend the throwaway Options patch: the sixth label shows `GfxState(0).t0`, and A calls `GfxStep(0, 0, 1)` and refreshes the label.
-- [ ] **Step 6:** Run headless. Expected: the log shows the calls with the right arguments, and two screenshots show `1080P` then `1440P`.
-- [ ] **Step 7:** In the same throwaway patch, make the entry open `fe/options/graphics`, a copy of the Game Settings page at that new path. Expected: the page opens, and B returns to Options. If only the new path fails, use `fe/options/hudoption`, which exists and nothing links to, and note it here.
-- [ ] **Step 8: Gate.** If step 6 fails, or both paths in step 7 do, stop and report to the user with the log. Do not start Task 2.
-- [ ] **Step 9:** Run without the mod: the five original entries behave as before, and the log has no new error.
-- [ ] **Step 10:** Commit: `Options menu: register the port's graphics functions`
+- [x] **Step 1:** In `src/ssxot_overrides.c`, wrap `sub_0009D060` the way `sub_00094560` is: call `sub_0009D060_gen()`, then `gfx_menu_register` with the `ecx` saved before the call.
+- [x] **Step 2:** In `recomp_lookup_manual`, return `gfx_menu_lookup(xbox_va)` when it is not NULL.
+- [x] **Step 3:** Implement the three functions over one fixed in-memory row, `1080P/1440P/2160P`. Log each call at DEBUG with its arguments. Each returns like a game function: result in `g_eax`, `g_esp += 4`.
+- [x] **Step 4:** Run `scripts/regen.sh`, then build. Expected: builds; `grep -c "sub_0009D060_gen" src/recomp/gen/recomp_0020.c` is at least 1.
+- [x] **Step 5:** In the scratchpad (not the repo), extend the throwaway Options patch: the sixth label shows `GfxState(0).t0`, and A calls `GfxStep(0, 0, 1)` and refreshes the label.
+- [x] **Step 6:** Run headless. Expected: the log shows the calls with the right arguments, and two screenshots show `1080P` then `1440P`.
+- [x] **Step 7:** In the same throwaway patch, make the entry open `fe/options/graphics`, a copy of the Game Settings page at that new path. Expected: the page opens, and B returns to Options. If only the new path fails, use `fe/options/hudoption`, which exists and nothing links to, and note it here.
+- [x] **Step 8: Gate.** If step 6 fails, or both paths in step 7 do, stop and report to the user with the log. Do not start Task 2.
+- [x] **Step 9:** Run without the mod: the five original entries behave as before, and the log has no new error.
+- [x] **Step 10:** Commit: `Options menu: register the port's graphics functions`
+
+**Result (2026-12-10): the gate passed.** The label went `1080P`, `1440P`, `2160P` with A, and the log shows
+`GfxStep(0, 0, 1)` and `GfxState(0)`. `fe/options/graphics` opens as a new path, and B returns to Options. Learned,
+for Task 7:
+
+- A script function must hang on the screen's class (`optionsmenu.gfxShow`), never on `_global`. The screen deletes its
+  class when it closes; functions left in `_global` broke Options on the way back (every row green, no selection).
+- A row's text is `<clip>.text.text`. The clip's highlight is sized once, from the text it has when it is created.
+- Inside a page's `.big`, the members take the page's name (`graphics.apt`, `.const`, `.geo`, `.xsh`).
+- More script fits as one extra class initialiser in frame 0, on its own copy of an empty sprite.
 
 ---
 

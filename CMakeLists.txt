@@ -69,6 +69,7 @@ set(GAME_SOURCES
     src/recomp_manual.c
     src/ssxot_overrides.c
     src/game_hooks.c
+    src/gfx_menu.c
     src/thread_dump.c
     src/mmio_posix.c
     src/web_platform.c

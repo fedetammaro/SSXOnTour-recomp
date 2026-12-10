@@ -42,7 +42,7 @@ extern volatile uint32_t g_icall_trace[16];
 extern volatile uint32_t g_icall_trace_idx;
 extern volatile uint64_t g_icall_count;
 
-typedef void (*recomp_func_t)(void);
+#include "gfx_menu.h"   /* and recomp_func_t */
 
 /* ── Register state (defined in xbox_memory_layout.c) ──────── */
 
@@ -95,6 +95,11 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
      * if (xbox_va == 0x000ABCDE) return fixed_sub_000ABCDE;
      */
 
+    {   /* The port's menu functions (src/gfx_menu.c) */
+        recomp_func_t f = gfx_menu_lookup(xbox_va);
+        if (f)
+            return f;
+    }
     {   /* SSX 3 bring-up tracing (src/ssx3_overrides.c) */
         extern void *ssx3_lookup_trace(uint32_t va);
         void *t = ssx3_lookup_trace(xbox_va);
