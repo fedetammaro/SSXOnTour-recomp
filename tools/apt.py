@@ -295,9 +295,6 @@ class Movie:
         frames = self.frames(sprite)
         if not 0 <= frame < len(frames):
             raise ValueError('sprite %d has no frame %d' % (sprite, frame))
-        chars = self.chars()
-        if not 0 <= char < len(chars) or not chars[char]:
-            raise ValueError('no character %d' % char)
         items = self.items(frames[frame])
         placed = [it for it in items if self.item_kind(it) == PLACE]
         if depth in [self.u32(it + 8) for it in placed]:
@@ -305,6 +302,10 @@ class Movie:
         model = next((it for it in placed if self.string(self.u32(it + 52)) == like), None)
         if model is None:
             raise ValueError('nothing is called %r in frame %d of sprite %d' % (like, frame, sprite))
+        chars = self.chars()
+        # A character from another movie has no address here; the model's own is known to be one.
+        if not 0 <= char < len(chars) or not chars[char] and char != self.u32(model + 12):
+            raise ValueError('no character %d' % char)
         new = self.clone_item(model)
         struct.pack_into('<2I', self.d, new + 8, depth, char)
         x, y = struct.unpack_from('<2f', self.d, new + 32)

@@ -373,16 +373,30 @@ Decisions:
 - Options calls `GfxSave` when it opens: a change made just before B is saved there (see Task 6's result).
 - Titles are the literal texts `Graphics` and `Effects`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - an archive without the Options screen: exit code not 0, and no `graphics-menu` folder left, even if an old one was there
   - with one script byte of Options changed: refused, with the reason
   - with `game/`: three members written, `Movie.check()` passes on each, the Options page has 6 buttons, Graphics 7 and Effects 5
   - two runs give the same bytes
-- [ ] **Step 2:** Run it. Expected: FAIL, no module.
-- [ ] **Step 3:** Implement. Build beside the old mod and swap it in whole, as the shop tool does.
-- [ ] **Step 4:** Run the tests. Expected: pass.
-- [ ] **Step 5:** Run headless: open both pages, go through every row with Left, Right and A, and take screenshots. Check by eye that nothing overlaps the artwork or leaves the screen at 4:3 and 16:9, and that `%`, `:` and `&` exist in the font. If seven rows do not fit, move TEXTURE FILTER to Effects (the spec's answer) in Tasks 6 and 7.
-- [ ] **Step 6:** Commit: `Graphics menu: the Options entry and its pages`
+- [x] **Step 2:** Run it. Expected: FAIL, no module.
+- [x] **Step 3:** Implement. Build beside the old mod and swap it in whole, as the shop tool does.
+- [x] **Step 4:** Run the tests. Expected: pass.
+- [x] **Step 5:** Run headless: open both pages, go through every row with Left, Right and A, and take screenshots. Check by eye that nothing overlaps the artwork or leaves the screen at 4:3 and 16:9, and that `%`, `:` and `&` exist in the font. If seven rows do not fit, move TEXTURE FILTER to Effects (the spec's answer) in Tasks 6 and 7.
+- [x] **Step 6:** Commit: `Graphics menu: the Options entry and its pages`
+
+**Result (2026-12-10): done.** In the game, every row of both pages was stepped with Left, Right and A, and the values,
+the picture and `launcher.ini` followed. Seven rows fit at 4:3 and 16:9, and `%`, `:` and `&` are in the font. What
+differs from the decisions above:
+
+- The tool knows the Options screen by its SHA-256, so any other version of it is refused.
+- The way to a page is written in the entry's own script; `kTransitions` stays as it was.
+- Rows are 30 units apart on Graphics (27 looked cramped, 33 put TRILINEAR on the boombox). The value is 205 units from
+  the label there and 160 on Effects, where the labels are short.
+- The value is beside the row, as a black and a grey text of which one is filled. Inside the row it was lost: the game
+  makes a row's texts again when its look changes.
+- The pages leave out the five bullet dots, which are one drawing made for five rows.
+
+Not checked: how Left and Right sound (they use the game's own menu sound call, as Game Settings does).
 
 ---
 

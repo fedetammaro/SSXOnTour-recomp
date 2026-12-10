@@ -142,6 +142,11 @@ refused('a depth in use is refused', 'depth', m.place, 2, 0, 'row', 'x', new, 0,
 refused('a character that is not there is refused', '99', m.place, 2, 0, 'row', 'x', 99, 0, 0, 9)
 refused('a frame that is not there is refused', 'frame', m.place, 2, 7, 'row', 'x', new, 0, 0, 9)
 
+m = apt.Movie(*plain)
+m.set_u32(m.u32(m.root + 24) + 4, 0)                    # what `row` places now comes from another movie
+m.place(2, 0, 'row', 'row2', 1, 0, 0, 8)
+check(('event', 2, 0, 'row2') in dict(m.scripts()), 'an imported character can be placed again')
+
 # --- shared records ---
 refused('two pushes with one constant list', 'share', apt.Movie(*make(lambda l: push(0, l, l))).check)
 refused('two frames with one item list', 'share', apt.Movie(*make(lambda l: push(0, l), share=True)).check)
