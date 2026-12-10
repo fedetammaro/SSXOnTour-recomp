@@ -410,8 +410,8 @@ Not checked: how Left and Right sound (they use the game's own menu sound call, 
 - [x] **Step 3:** Document in `docs/MODS.md` how to make it by hand and how it works, and in `README.md` one line plus a screenshot of the Graphics page.
 - [x] **Step 4:** Full headless check. Change every row, leave, quit, start again through the launcher. Expected: the values are there in the page, the ini and the picture. Then use all five original Options entries, including Reset Changes and Load Options. Expected: as before, and the graphics settings are unchanged by them.
 - [x] **Step 5:** Run ctest for the port, and the toolkit's own tests. Expected: all pass.
-- [ ] **Step 6:** Commit, push, and open the pull request with `gh pr create -R fedetammaro/SSXOnTour-recomp`. It has: the work done, the main files, a functional improvement as the expected outcome, before and after screenshots (Options, Graphics, Effects), and what was not checked (Windows, web, Steam Deck).
-- [ ] **Step 7:** Ask the user to try it on the Steam Deck in Game Mode. Do not merge.
+- [x] **Step 6:** Commit, push, and open the pull request with `gh pr create -R fedetammaro/SSXOnTour-recomp`. It has: the work done, the main files, a functional improvement as the expected outcome, before and after screenshots (Options, Graphics, Effects), and what was not checked (Windows, web, Steam Deck).
+- [x] **Step 7:** Ask the user to try it on the Steam Deck in Game Mode. Do not merge. Asked in PR #26, with a checklist.
 
 **Result (2026-12-10): steps 1 to 5 done.** The bundle was made into throwaway folders (new, older, turned off) and
 started with its own `Play SSX On Tour.sh`. Eleven values changed in the pages were all back in the pages, the ini and
