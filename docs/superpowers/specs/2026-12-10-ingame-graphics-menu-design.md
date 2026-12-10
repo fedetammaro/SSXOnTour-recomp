@@ -175,7 +175,7 @@ The pull request includes before and after screenshots of Options and the new pa
 |---|---|
 | The menu cannot call our functions | Step 1 tests it first; fallback B |
 | Rebuilding the picture stutters or crashes | One setting at a time, with validation; a change is one short pause |
-| Auto resolution is worked out by the launcher | The game asks SDL for the display height itself when Auto is picked |
+| Auto resolution is worked out by the launcher | The launcher passes the display height it found (`RECOMP_RES_AUTO`); without it, Auto is 480 as today |
 | Seven rows do not fit in the artwork | Move Texture Filter to Effects |
 | Reset Changes and Load Options are about the game's save | They do not touch these settings; the page has no reset of its own |
 
