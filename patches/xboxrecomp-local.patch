@@ -2128,7 +2128,7 @@ index b9a02bc..5a17add 100644
  }
  #endif
 diff --git i/src/kernel/kernel_bridge.c w/src/kernel/kernel_bridge.c
-index c65ba43..fe7b811 100644
+index c65ba43..8477f13 100644
 --- i/src/kernel/kernel_bridge.c
 +++ w/src/kernel/kernel_bridge.c
 @@ -26,6 +26,7 @@
@@ -2197,7 +2197,290 @@ index c65ba43..fe7b811 100644
  
      /* HAL disk identity strings (ordinals 41/42). The exported symbol is an
       * XBOX_ANSI_STRING whose Buffer must be an Xbox VA the title can deref --
-@@ -682,12 +683,8 @@ static void bridge_NtClose(void)
+@@ -456,11 +457,190 @@ static RECOMP_TLS uint32_t g_thread_stack_top = 0;
+ 
+ struct bridge_thread_start {
+     recomp_func_t fn;
+-    uint32_t ctx1, ctx2, stack_top;
++    uint32_t ctx1, ctx2, stack_top, obj_va;
+ };
+ 
+ static void bridge_write_handle(uint32_t handle_va, HANDLE h);
+ 
++/* ── Guest thread objects ─────────────────────────────────
++ *
++ * A thread handle has to lead to something in guest memory. XAPI's
++ * GetExitCodeThread is
++ *
++ *     ObReferenceObjectByHandle(h, &PsThreadObjectType, &thread);
++ *     code = thread->Header.SignalState ? thread->ExitStatus : STILL_ACTIVE;
++ *     ObfDereferenceObject(thread);
++ *
++ * reading SignalState at +4 and ExitStatus at +0x120. ObReferenceObjectByHandle
++ * used to hand back NULL, so the title read guest page 0, saw STILL_ACTIVE
++ * forever, and a title that waits for its loader thread this way spun on it
++ * after the loader had exited.
++ *
++ * Every spawned thread now gets a zeroed 0x200-byte object (Type 6 =
++ * ThreadObject), carved from contiguous pages, where kernel objects live on
++ * hardware too. The object is
++ * reference counted host-side: one reference for the running thread, one per
++ * handle token, one per ObReferenceObjectByHandle. When the thread ends, by
++ * PsTerminateSystemThread or by returning, ExitStatus is written and then
++ * SignalState is set to 1. KeWaitForSingleObject on the object waits on the
++ * host thread through the KE shadow table. A slot goes back to the pool once
++ * its last reference is dropped.
++ */
++#define THOBJ_SIZE        0x200u
++#define THOBJ_SIGNAL      0x004u
++#define THOBJ_EXIT_STATUS 0x120u
++#define THOBJ_MAX         256
++#define THOBJ_PER_PAGE    (0x1000u / THOBJ_SIZE)
++
++static uint32_t s_thobj_va[THOBJ_MAX];     /* 0 = slot never carved */
++static LONG     s_thobj_refs[THOBJ_MAX];   /* 0 = free */
++static uint32_t s_thobj_count;             /* slots carved so far */
++static uint32_t s_token_thobj[16384];      /* token index -> object VA */
++static volatile LONG s_thobj_lock;
++static RECOMP_TLS uint32_t g_thread_obj_va;
++
++static void ke_shadow_insert(uint32_t guest_va, HANDLE host);
++static void ke_shadow_remove(uint32_t guest_va);
++
++static void thobj_lock(void)
++{
++    while (InterlockedCompareExchange(&s_thobj_lock, 1, 0) != 0)
++        SwitchToThread();
++}
++
++static void thobj_unlock(void) { InterlockedExchange(&s_thobj_lock, 0); }
++
++/* Slot of a thread object VA, or -1. Lock held. */
++static int thobj_slot(uint32_t va)
++{
++    uint32_t i;
++
++    if (!va)
++        return -1;
++    for (i = 0; i < s_thobj_count; i++)
++        if (s_thobj_va[i] == va)
++            return (int)i;
++    return -1;
++}
++
++/* A fresh object holding one reference (the thread's). */
++static uint32_t thobj_alloc(void)
++{
++    uint32_t i, va = 0;
++
++    thobj_lock();
++    for (i = 0; i < s_thobj_count; i++)
++        if (s_thobj_refs[i] == 0)
++            break;
++    if (i == s_thobj_count && s_thobj_count < THOBJ_MAX) {
++        uint32_t page = xbox_ContiguousAlloc(0x1000, 0x1000);
++        uint32_t k;
++
++        if (page) {
++            for (k = 0; k < THOBJ_PER_PAGE && s_thobj_count < THOBJ_MAX; k++)
++                s_thobj_va[s_thobj_count++] = page + k * THOBJ_SIZE;
++        }
++    }
++    if (i < s_thobj_count) {
++        va = s_thobj_va[i];
++        s_thobj_refs[i] = 1;
++    }
++    thobj_unlock();
++
++    if (!va) {
++        fprintf(stderr, "  [KERNEL] no guest thread object (pool of %d full)\n",
++                THOBJ_MAX);
++        fflush(stderr);
++        return 0;
++    }
++    memset(XBOX_TO_NATIVE(va), 0, THOBJ_SIZE);
++    BRIDGE_MEM8(va + 0) = 6;                      /* Type: ThreadObject */
++    BRIDGE_MEM8(va + 2) = (uint8_t)(THOBJ_SIZE / 4);
++    BRIDGE_MEM32(va + 8)  = va + 8;               /* WaitListHead, empty */
++    BRIDGE_MEM32(va + 12) = va + 8;
++    BRIDGE_MEM32(va + THOBJ_EXIT_STATUS) = 0x103; /* STILL_ACTIVE */
++    return va;
++}
++
++static void thobj_ref(uint32_t va)
++{
++    int s;
++
++    thobj_lock();
++    s = thobj_slot(va);
++    if (s >= 0 && s_thobj_refs[s] > 0)
++        s_thobj_refs[s]++;
++    thobj_unlock();
++}
++
++static void thobj_unref(uint32_t va)
++{
++    int s, freed = 0;
++
++    thobj_lock();
++    s = thobj_slot(va);
++    if (s >= 0 && s_thobj_refs[s] > 0 && --s_thobj_refs[s] == 0)
++        freed = 1;
++    thobj_unlock();
++    if (freed)
++        ke_shadow_remove(va);   /* closes the shadow's host thread handle */
++}
++
++/* The thread has ended: publish ExitStatus, then SignalState, then drop the
++ * thread's own reference. */
++static void thobj_exit(uint32_t va, uint32_t status)
++{
++    if (!va)
++        return;
++    BRIDGE_MEM32(va + THOBJ_EXIT_STATUS) = status;
++    InterlockedExchange((volatile LONG *)XBOX_TO_NATIVE(va + THOBJ_SIGNAL), 1);
++    thobj_unref(va);
++}
++
++/* Handle tokens that lead to a thread object. */
++static void thobj_attach_token(uint32_t token, uint32_t va)
++{
++    uint32_t i = token & 0x00FFFFFFu;
++
++    if ((token & 0xFF000000u) != 0x48000000u || !i || i >= 16384 || !va)
++        return;
++    thobj_ref(va);
++    thobj_lock();
++    i = InterlockedExchange((volatile LONG *)&s_token_thobj[i], (LONG)va);
++    thobj_unlock();
++    if (i)
++        thobj_unref(i);   /* a stale mapping the slot never cleared */
++}
++
++static uint32_t thobj_from_token(uint32_t token)
++{
++    uint32_t i = token & 0x00FFFFFFu;
++
++    if ((token & 0xFF000000u) != 0x48000000u || !i || i >= 16384)
++        return 0;
++    return s_token_thobj[i];
++}
++
++static void thobj_detach_token(uint32_t token)
++{
++    uint32_t i = token & 0x00FFFFFFu, va;
++
++    if ((token & 0xFF000000u) != 0x48000000u || !i || i >= 16384)
++        return;
++    va = (uint32_t)InterlockedExchange((volatile LONG *)&s_token_thobj[i], 0);
++    if (va)
++        thobj_unref(va);
++}
++
++/* The calling thread's object; the main thread gets one on first use and
++ * keeps it (it never ends while the title runs). */
++static uint32_t thobj_current(void)
++{
++    if (!g_thread_obj_va)
++        g_thread_obj_va = thobj_alloc();
++    return g_thread_obj_va;
++}
++
+ static void bridge_run_thread_inline(recomp_func_t fn, uint32_t ctx1,
+                                      uint32_t ctx2)
+ {
+@@ -490,6 +670,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+     g_is_spawned_thread = 1;
+     g_esp = s->stack_top;
+     g_thread_stack_top = s->stack_top;
++    g_thread_obj_va = s->obj_va;
+     {
+         uint32_t tib = xbox_AllocThreadTib();
+         if (tib)
+@@ -510,17 +691,23 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+      * stack is still ours to give back. */
+     xbox_FreeThreadStack(g_thread_stack_top);
+     g_thread_stack_top = 0;
++    /* The kernel's thread startup ends a returning routine with
++     * PsTerminateSystemThread(STATUS_SUCCESS). */
++    thobj_exit(g_thread_obj_va, 0);
++    g_thread_obj_va = 0;
+     return 0;
+ }
+ 
+ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+-                                  uint32_t ctx2, uint32_t stack_top)
++                                  uint32_t ctx2, uint32_t stack_top,
++                                  uint32_t obj_va)
+ {
+     struct bridge_thread_start *s = malloc(sizeof(*s));
+     HANDLE th;
+ 
+     if (!s) return NULL;
+     s->fn = fn; s->ctx1 = ctx1; s->ctx2 = ctx2; s->stack_top = stack_top;
++    s->obj_va = obj_va;
+ 
+     th = CreateThread(NULL, 0, bridge_thread_main, s, 0, NULL);
+     if (!th) free(s);
+@@ -531,6 +718,34 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+     return th;
+ }
+ 
++/* A worker with its guest thread object: the object is made first and holds
++ * an extra reference until the handle token owns one, so a worker that ends
++ * at once cannot free it underneath us. The KE shadow gets its own duplicate
++ * of the host thread handle, which is what KeWaitForSingleObject waits on. */
++static HANDLE bridge_spawn_guest_thread(recomp_func_t fn, uint32_t ctx1,
++                                        uint32_t ctx2, uint32_t stack_top,
++                                        uint32_t handle_va)
++{
++    uint32_t obj = thobj_alloc();
++    HANDLE th, shadow = NULL;
++
++    thobj_ref(obj);
++    th = bridge_spawn_thread(fn, ctx1, ctx2, stack_top, obj);
++    if (!th) {
++        thobj_unref(obj);   /* the thread's own: it never ran */
++    } else {
++        if (obj && DuplicateHandle(GetCurrentProcess(), th, GetCurrentProcess(),
++                                   &shadow, 0, FALSE, DUPLICATE_SAME_ACCESS))
++            ke_shadow_insert(obj, shadow);
++        if (handle_va) {
++            bridge_write_handle(handle_va, th);
++            thobj_attach_token(BRIDGE_MEM32(handle_va), obj);
++        }
++    }
++    thobj_unref(obj);
++    return th;
++}
++
+ /* Two ways a title expects its first PsCreateSystemThreadEx to behave.
+  *
+  * INLINE (default): the first call IS the game starting -- run the routine
+@@ -632,15 +847,12 @@ static void bridge_PsCreateSystemThreadEx(void)
+                     fflush(stderr);
+                     bridge_run_thread_inline(fn, start_context1, start_context2);
+                 } else {
+-                    HANDLE th = bridge_spawn_thread(fn, start_context1,
+-                                                    start_context2, stack_top);
++                    bridge_spawn_guest_thread(fn, start_context1, start_context2,
++                                              stack_top, xbox_handle_ptr);
+                     fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
+                             "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
+                             start_routine, start_context1, stack_top);
+                     fflush(stderr);
+-                    if (xbox_handle_ptr && th) {
+-                        bridge_write_handle(xbox_handle_ptr, th);
+-                    }
+                 }
+             }
+         } else {
+@@ -678,16 +890,13 @@ static void bridge_NtClose(void)
+     }
+ 
+     bridge_forget_async_handle(raw_handle);
++    thobj_detach_token(raw_handle);
+ 
      /* Close real handles but skip fake/synthetic ones */
      if (raw_handle && raw_handle != 0xDEAD0001u && raw_handle != 0xBEEF0010u) {
          HANDLE h = bridge_take_handle(raw_handle);
@@ -2212,7 +2495,7 @@ index c65ba43..fe7b811 100644
      }
      g_eax = 0; /* STATUS_SUCCESS */
  }
-@@ -744,7 +741,7 @@ static void bridge_MmAllocateSystemMemory(void)
+@@ -744,7 +953,7 @@ static void bridge_MmAllocateSystemMemory(void)
      }
      xbox_va = xbox_HeapAlloc(size, 4096);
      if (xbox_va)
@@ -2221,7 +2504,7 @@ index c65ba43..fe7b811 100644
      else
          fprintf(stderr, "  [KERNEL] MmAllocateSystemMemory: %u bytes REFUSED\n",
                  size);
-@@ -783,12 +780,16 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
+@@ -783,12 +992,16 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
       */
      if (low && high >= low && (high - low + 1) <= size + 0x1000) {
          xbox_va = XBOX_PHYSICAL_MIRROR_BASE + low;
@@ -2239,7 +2522,7 @@ index c65ba43..fe7b811 100644
  
          if (KERNEL_LOG_ON_HALF()) {
              fprintf(stderr, "  [KERNEL] MmAllocateContiguousMemoryEx: size=%u "
-@@ -801,7 +802,10 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
+@@ -801,7 +1014,10 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
      }
  
      if (align < 4096) align = 4096;
@@ -2251,7 +2534,7 @@ index c65ba43..fe7b811 100644
  
      if (KERNEL_LOG_ON_HALF()) {
          fprintf(stderr, "  [KERNEL] MmAllocateContiguousMemoryEx: size=%u align=%u → Xbox VA 0x%08X\n",
-@@ -1275,7 +1279,7 @@ static void bridge_ExQueryNonVolatileSetting(void)
+@@ -1275,7 +1491,7 @@ static void bridge_ExQueryNonVolatileSetting(void)
      NTSTATUS st = xbox_ExQueryNonVolatileSetting(
          value_index,
          type_va   ? (PULONG)&BRIDGE_MEM32(type_va)   : NULL,
@@ -2260,7 +2543,7 @@ index c65ba43..fe7b811 100644
          value_length,
          result_va ? (PULONG)&BRIDGE_MEM32(result_va) : NULL);
  
-@@ -1514,6 +1518,31 @@ static HANDLE bridge_resolve_handle(uint32_t token);
+@@ -1514,6 +1730,31 @@ static HANDLE bridge_resolve_handle(uint32_t token);
  static HANDLE ke_guest_event(uint32_t guest_va, int *type);
  
  /* ── KeSetEvent (ordinal 145) ────────────────────────────── */
@@ -2292,7 +2575,7 @@ index c65ba43..fe7b811 100644
  static void bridge_KeSetEvent(void)
  {
      uint32_t guest_va = STACK_ARG(0);
-@@ -1528,12 +1557,14 @@ static void bridge_KeSetEvent(void)
+@@ -1528,12 +1769,14 @@ static void bridge_KeSetEvent(void)
          int type;
          HANDLE ge = ke_guest_event(guest_va, &type);
          if (ge) {
@@ -2307,7 +2590,7 @@ index c65ba43..fe7b811 100644
      h = ke_shadow_lookup(guest_va);
      if (!h)
          h = bridge_resolve_handle(guest_va);
-@@ -1545,6 +1576,21 @@ static void bridge_KeSetEvent(void)
+@@ -1545,6 +1788,21 @@ static void bridge_KeSetEvent(void)
          g_eax = 0;
  }
  
@@ -2329,7 +2612,7 @@ index c65ba43..fe7b811 100644
  /* ── KeWaitForSingleObject (ordinal 159) ─────────────────── */
  static void bridge_KeWaitForSingleObject(void)
  {
-@@ -1560,6 +1606,7 @@ static void bridge_KeWaitForSingleObject(void)
+@@ -1560,6 +1818,7 @@ static void bridge_KeWaitForSingleObject(void)
           * writing 0 there -- so bring the host event in line first. */
          int type;
          HANDLE ge = ke_guest_event(object, &type);
@@ -2337,7 +2620,16 @@ index c65ba43..fe7b811 100644
          if (ge) {
              if (BRIDGE_MEM32(object + 4) == 0) {
                  ResetEvent(ge);
-@@ -2028,6 +2075,21 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
+@@ -1956,6 +2215,8 @@ static void bridge_PsTerminateSystemThread(void)
+          * to do it. */
+         xbox_FreeThreadStack(g_thread_stack_top);
+         g_thread_stack_top = 0;
++        thobj_exit(g_thread_obj_va, exit_status);
++        g_thread_obj_va = 0;
+         ExitThread(exit_status);
+     }
+ }
+@@ -2028,6 +2289,21 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
      BRIDGE_MEM32(dpc_va + 20) = arg1;
      BRIDGE_MEM32(dpc_va + 24) = arg2;
  
@@ -2359,7 +2651,7 @@ index c65ba43..fe7b811 100644
      g_esp -= 4; BRIDGE_MEM32(g_esp) = arg2;
      g_esp -= 4; BRIDGE_MEM32(g_esp) = arg1;
      g_esp -= 4; BRIDGE_MEM32(g_esp) = context;
-@@ -2251,26 +2313,64 @@ static int kernel_raise_interrupt(uint32_t vector)
+@@ -2251,26 +2527,64 @@ static int kernel_raise_interrupt(uint32_t vector)
  #define NV2A_PCRTC_INTR_VBLANK (1u << 0)
  #define NV2A_VECTOR            3u
  
@@ -2431,7 +2723,7 @@ index c65ba43..fe7b811 100644
      BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0)   |= NV2A_PMC_INTR_PCRTC;
  
      {
-@@ -2284,6 +2384,222 @@ static void kernel_vblank_tick(void)
+@@ -2284,6 +2598,222 @@ static void kernel_vblank_tick(void)
      }
  }
  
@@ -2654,7 +2946,7 @@ index c65ba43..fe7b811 100644
  /* Run whatever is queued. Called from the timer thread, which has the guest
   * stack and TIB that a deferred routine needs. */
  static void kernel_drain_dpcs(void)
-@@ -2532,15 +2848,37 @@ static void bridge_KeInitializeTimerEx(void)
+@@ -2532,15 +3062,37 @@ static void bridge_KeInitializeTimerEx(void)
  typedef struct {
      uint32_t timer_va;      /* the guest KTIMER, 0 for a free slot */
      uint32_t dpc_va;
@@ -2693,7 +2985,7 @@ index c65ba43..fe7b811 100644
      int slot = xbox_worker_stack_alloc();
  
      (void)unused;
-@@ -2566,14 +2904,34 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -2566,14 +3118,34 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          g_fs_base = tib;
      }
  
@@ -2731,7 +3023,7 @@ index c65ba43..fe7b811 100644
  
          for (i = 0; i < XBOX_MAX_TIMERS; i++) {
              uint32_t dpc, fired_va;
-@@ -2585,20 +2943,53 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -2585,20 +3157,53 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
              }
              fired_va = g_timers[i].timer_va;
              dpc = g_timers[i].dpc_va;
@@ -2789,7 +3081,7 @@ index c65ba43..fe7b811 100644
                  if (ev) {
                      SetEvent(ev);
                      BRIDGE_MEM32(fired_va + 4) = 1;   /* SignalState */
-@@ -2612,7 +3003,9 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -2612,7 +3217,9 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
  static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
                               long period_ms, uint32_t dpc_va)
  {
@@ -2800,7 +3092,7 @@ index c65ba43..fe7b811 100644
      int i, free_slot = -1;
      uint32_t was_set = 0;
  
-@@ -2630,11 +3023,35 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
+@@ -2630,11 +3237,35 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
      if (free_slot >= 0) {
          g_timers[free_slot].timer_va  = timer_va;
          g_timers[free_slot].dpc_va    = dpc_va;
@@ -2837,7 +3129,81 @@ index c65ba43..fe7b811 100644
      /* A freshly set timer starts unsignaled, like the real KeSetTimer. */
      {
          HANDLE ev = ke_shadow_lookup(timer_va);
-@@ -2966,6 +3383,7 @@ static NTSTATUS bridge_create_file_impl(
+@@ -2808,23 +3439,57 @@ static void bridge_write_iostatus(uint32_t ios_va, NTSTATUS status, uint32_t inf
+ #define BRIDGE_HANDLE_TAG  0x48000000u
+ #define BRIDGE_HANDLE_MASK 0x00FFFFFFu
+ #define BRIDGE_HANDLE_MAX  16384
++/* thobj_* above spell these out because it comes first. */
++typedef char thobj_tag_matches[(BRIDGE_HANDLE_TAG == 0x48000000u &&
++                                BRIDGE_HANDLE_MAX == 16384) ? 1 : -1];
+ static HANDLE s_handle_table[BRIDGE_HANDLE_MAX];
+ 
+-static uint32_t bridge_handle_token(HANDLE h)
++/* Every guest thread allocates and frees tokens. Without a lock, two threads
++ * that ask at the same moment can both take the same free slot and get the
++ * same token for different HANDLEs. A title hit that: one token named both a
++ * new loader thread and a file a worker had open. When the worker closed its
++ * file, the thread lost its guest object, and the main thread's
++ * GetExitCodeThread poll never saw the thread end. */
++static volatile LONG s_handle_lock;
++
++static void handle_lock(void)
++{
++    while (InterlockedCompareExchange(&s_handle_lock, 1, 0) != 0)
++        SwitchToThread();
++}
++
++static void handle_unlock(void) { InterlockedExchange(&s_handle_lock, 0); }
++
++/* A token for h. The same HANDLE normally gets the same token. A duplicate
++ * must not: on POSIX, DuplicateHandle returns its source pointer with one
++ * more reference. If the duplicate shared the source's token, NtClose on
++ * either one would clear the slot that both of them use. */
++static uint32_t bridge_handle_token_ex(HANDLE h, int fresh)
+ {
+     int i;
+     if (!h || h == INVALID_HANDLE_VALUE) return 0;
+-    for (i = 1; i < BRIDGE_HANDLE_MAX; i++)
+-        if (s_handle_table[i] == h) return BRIDGE_HANDLE_TAG | (uint32_t)i;
++    handle_lock();
++    for (i = 1; !fresh && i < BRIDGE_HANDLE_MAX; i++)
++        if (s_handle_table[i] == h) {
++            handle_unlock();
++            return BRIDGE_HANDLE_TAG | (uint32_t)i;
++        }
+     for (i = 1; i < BRIDGE_HANDLE_MAX; i++)
+         if (s_handle_table[i] == NULL) {
+             s_handle_table[i] = h;
++            handle_unlock();
+             return BRIDGE_HANDLE_TAG | (uint32_t)i;
+         }
++    handle_unlock();
+     fprintf(stderr, "  [BRIDGE] handle table full\n");
+     return 0;
+ }
+ 
++static uint32_t bridge_handle_token(HANDLE h)
++{
++    return bridge_handle_token_ex(h, 0);
++}
++
+ /* Store a native HANDLE into a 32-bit Xbox memory slot (as a token). */
+ static void bridge_write_handle(uint32_t handle_va, HANDLE h)
+ {
+@@ -2878,8 +3543,11 @@ static HANDLE bridge_take_handle(uint32_t token)
+     if ((token & 0xFF000000u) == BRIDGE_HANDLE_TAG) {
+         uint32_t i = token & BRIDGE_HANDLE_MASK;
+         if (i > 0 && i < BRIDGE_HANDLE_MAX) {
+-            HANDLE h = s_handle_table[i];
++            HANDLE h;
++            handle_lock();
++            h = s_handle_table[i];
+             s_handle_table[i] = NULL;
++            handle_unlock();
+             return h;
+         }
+     }
+@@ -2966,6 +3634,7 @@ static NTSTATUS bridge_create_file_impl(
          bridge_write_handle(handle_va, h);
          bridge_write_iostatus(iostatus_va, ios.Status, (uint32_t)ios.Information);
      } else {
@@ -2845,7 +3211,7 @@ index c65ba43..fe7b811 100644
          bridge_write_iostatus(iostatus_va, st, 0);
      }
      return st;
-@@ -3113,14 +3531,31 @@ static void bridge_NtCreateFile(void)
+@@ -3113,14 +3782,31 @@ static void bridge_NtCreateFile(void)
      {
          extern uint32_t xbox_LastFileError(void);
          uint32_t _e = g_eax ? xbox_LastFileError() : 0u;
@@ -2880,7 +3246,7 @@ index c65ba43..fe7b811 100644
      }
      fflush(stderr);
  }
-@@ -3159,6 +3594,16 @@ static void bridge_NtOpenFile(void)
+@@ -3159,6 +3845,16 @@ static void bridge_NtOpenFile(void)
   */
  recomp_func_t recomp_lookup_kernel(uint32_t xbox_va);
  
@@ -2897,7 +3263,7 @@ index c65ba43..fe7b811 100644
  static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
                              uint32_t iostatus)
  {
-@@ -3175,7 +3620,11 @@ static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
+@@ -3175,7 +3871,11 @@ static void deliver_one_apc(uint32_t apc_routine, uint32_t apc_context,
          g_esp -= 4; BRIDGE_MEM32(g_esp) = iostatus;
          g_esp -= 4; BRIDGE_MEM32(g_esp) = apc_context;
          g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;   /* dummy return address */
@@ -2910,7 +3276,7 @@ index c65ba43..fe7b811 100644
          g_esp += 12;
      } else {
          uint32_t ord = 0;
-@@ -3399,6 +3848,20 @@ static int bridge_async_io_enabled(void)
+@@ -3399,6 +4099,20 @@ static int bridge_async_io_enabled(void)
      return on;
  }
  
@@ -2931,7 +3297,7 @@ index c65ba43..fe7b811 100644
  /* ── NtReadFile (ordinal 219, 8 args = 32 bytes) ──────── */
  static void bridge_NtReadFile(void)
  {
-@@ -3436,7 +3899,9 @@ static void bridge_NtReadFile(void)
+@@ -3436,7 +4150,9 @@ static void bridge_NtReadFile(void)
           * whatever precedes the file it actually wants, and a read that stops
           * early looks identical to one that never started -- until you can
           * see where each one landed. */
@@ -2942,7 +3308,7 @@ index c65ba43..fe7b811 100644
              fprintf(stderr, "  [READ] from=0x%08X ev=%08X apc=%08X @%lld want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
                      g_xbox_kernel_caller, STACK_ARG(1), STACK_ARG(2),
                      (long long)off.QuadPart, length, got,
-@@ -3542,6 +4007,53 @@ static void bridge_NtSetInformationFile(void)
+@@ -3542,6 +4258,53 @@ static void bridge_NtSetInformationFile(void)
          g_eax = 0xC0000005u;                 /* STATUS_ACCESS_VIOLATION */
          return;
      }
@@ -2996,10 +3362,51 @@ index c65ba43..fe7b811 100644
      g_eax = (uint32_t)xbox_NtSetInformationFile(handle, &ios,
                  XBOX_TO_NATIVE(info_va), length,
                  (XBOX_FILE_INFORMATION_CLASS)infoclass);
-@@ -4155,8 +4667,31 @@ static void bridge_KeQueryBasePriorityThread(void)
-         XBOX_TO_NATIVE(STACK_ARG(0)));
+@@ -3943,6 +4706,18 @@ static void bridge_ObReferenceObjectByHandle(void)
+     uint32_t handle = STACK_ARG(0);
+     uint32_t obj_type = STACK_ARG(1);
+     uint32_t object_ptr = STACK_ARG(2);
++    /* Threads have a guest object (see thobj_alloc); -2 is NtCurrentThread. */
++    uint32_t thread = handle == 0xFFFFFFFEu ? thobj_current()
++                                            : thobj_from_token(handle);
++
++    (void)obj_type;
++    if (thread) {
++        thobj_ref(thread);
++        if (object_ptr) BRIDGE_MEM32(object_ptr) = thread;
++        g_eax = 0;
++        return;
++    }
++    /* Other objects still have no guest body. */
+     if (object_ptr) BRIDGE_MEM32(object_ptr) = 0;
+     g_eax = 0;  /* STATUS_SUCCESS */
  }
- 
+@@ -4149,16 +4924,57 @@ static void bridge_KeDisconnectInterrupt(void)
+ /* KeQueryBasePriorityThread (ordinal 124, 1 arg). The implementation has
+  * existed in kernel_thread.c all along; only the bridge wrapper was
+  * missing, so the thunk fell through to the fallback and returned 0. */
++/* The caller's own object, or 0, which KeGetCurrentThread() answers here. */
++static int bridge_thread_is_self(uint32_t obj)
++{
++    return !obj || obj == g_thread_obj_va;
++}
++
++/* The host thread behind a guest thread object: the KE shadow holds one for
++ * every spawned worker. NULL when the object is no thread of ours. */
++static HANDLE bridge_thread_host(uint32_t obj)
++{
++    return bridge_thread_is_self(obj) ? GetCurrentThread()
++                                      : ke_shadow_lookup(obj);
++}
++
+ static void bridge_KeQueryBasePriorityThread(void)
+ {
+-    g_eax = (uint32_t)xbox_KeQueryBasePriorityThread(
+-        XBOX_TO_NATIVE(STACK_ARG(0)));
++    HANDLE h = bridge_thread_host(STACK_ARG(0));
++    g_eax = h ? (uint32_t)xbox_KeQueryBasePriorityThread(h) : 0;
++}
++
 +/* RECOMP_PRIO_TRACE=1: which thread asks for which priority (the guest lock
 + * hands the CPU over in arrival order; the Xbox runs the highest-priority
 + * ready thread). */
@@ -3014,21 +3421,45 @@ index c65ba43..fe7b811 100644
 +                g_xbox_kernel_caller);
 +        fflush(stderr);
 +    }
-+}
-+
+ }
+ 
  static void bridge_KeSetBasePriorityThread(void)
  {
+-    g_eax = (uint32_t)xbox_KeSetBasePriorityThread(
+-        XBOX_TO_NATIVE(STACK_ARG(0)), (LONG)STACK_ARG(1));
 +    prio_trace("KeSetBasePriorityThread", STACK_ARG(0), STACK_ARG(1));
 +    {
-+        /* KeGetCurrentThread() answers 0 here, so 0 is "this thread". */
++        /* shortcut: only the caller's own priority reaches the guest lock;
++         * store it per thread object if RECOMP_PRIO_LOCK becomes a default. */
 +        extern void guest_cpu_set_priority(int prio);
-+        if (STACK_ARG(0) == 0)
++        if (bridge_thread_is_self(STACK_ARG(0)))
 +            guest_cpu_set_priority((int)STACK_ARG(1));
 +    }
-     g_eax = (uint32_t)xbox_KeSetBasePriorityThread(
-         XBOX_TO_NATIVE(STACK_ARG(0)), (LONG)STACK_ARG(1));
++    {
++        HANDLE h = bridge_thread_host(STACK_ARG(0));
++        g_eax = h ? (uint32_t)xbox_KeSetBasePriorityThread(
++                        h, (LONG)STACK_ARG(1)) : 0;
++    }
  }
-@@ -4472,15 +5007,49 @@ static void bridge_KeWaitForMultipleObjects(void)
+ 
+ /* ── KeStallExecutionProcessor (ordinal 151, 1 arg) */
+@@ -4269,6 +5085,7 @@ static void bridge_NtResumeThread(void)
+  * dereference whatever the caller happened to leave there. */
+ static void bridge_ObfDereferenceObject(void)
+ {
++    thobj_unref(g_ecx);   /* no-op unless ecx is a thread object */
+     xbox_ObfDereferenceObject(XBOX_TO_NATIVE(g_ecx));
+     g_eax = 0;
+ }
+@@ -4287,6 +5104,7 @@ static void bridge_ObfDereferenceObject(void)
+  * dereference whatever the caller happened to leave there. */
+ static void bridge_ObfReferenceObject(void)
+ {
++    thobj_ref(g_ecx);     /* no-op unless ecx is a thread object */
+     xbox_ObfReferenceObject(XBOX_TO_NATIVE(g_ecx));
+     g_eax = 0;
+ }
+@@ -4472,15 +5290,49 @@ static void bridge_KeWaitForMultipleObjects(void)
      }
      if (count > BRIDGE_MAXIMUM_WAIT_OBJECTS)
          count = BRIDGE_MAXIMUM_WAIT_OBJECTS;
@@ -3081,7 +3512,28 @@ index c65ba43..fe7b811 100644
  }
  
  #undef BRIDGE_MAXIMUM_WAIT_OBJECTS
-@@ -6792,7 +7361,7 @@ static void bridge_IoAllocateIrp(void)
+@@ -5120,7 +5972,19 @@ static void bridge_NtDuplicateObject(void)
+         g_eax = 0xC0000001u;   /* STATUS_UNSUCCESSFUL */
+         return;
+     }
+-    bridge_write_handle(target_va, dup);
++    /* A host may hand back the current-process pseudo-handle itself as the
++     * duplicate (the POSIX shim does). It is not a table handle -- the token
++     * allocator would read it as INVALID_HANDLE_VALUE -- so give the guest
++     * its own NtCurrentProcess() value, which resolves back to it. */
++    if (dup == (HANDLE)(intptr_t)-1) {
++        BRIDGE_MEM32(target_va) = 0xFFFFFFFFu;
++        g_eax = 0;
++        return;
++    }
++    BRIDGE_MEM32(target_va) = bridge_handle_token_ex(dup, 1);
++    thobj_attach_token(BRIDGE_MEM32(target_va), thobj_from_token(STACK_ARG(0)));
++    if (opts & DUPLICATE_CLOSE_SOURCE)
++        thobj_detach_token(STACK_ARG(0));
+     g_eax = 0;
+ }
+ 
+@@ -6792,7 +7656,7 @@ static void bridge_IoAllocateIrp(void)
      (void)charge_quota;
      va = xbox_HeapAlloc(total, 16);
      if (va)
@@ -3090,7 +3542,7 @@ index c65ba43..fe7b811 100644
      else
          fprintf(stderr, "  [KERNEL] IoAllocateIrp: %u bytes REFUSED\n", total);
      g_eax = va;
-@@ -7349,8 +7918,7 @@ static void bridge_KeSetPriorityProcess(void)
+@@ -7349,8 +8213,7 @@ static void bridge_KeSetPriorityProcess(void)
  /* --- KeSetPriorityThread (ordinal 148, 2 args = 8 bytes) --- */
  static void bridge_KeSetPriorityThread(void)
  {
@@ -3100,7 +3552,7 @@ index c65ba43..fe7b811 100644
      g_eax = 0;
  }
  
-@@ -7424,7 +7992,7 @@ static void bridge_MmDbgAllocateMemory(void)
+@@ -7424,7 +8287,7 @@ static void bridge_MmDbgAllocateMemory(void)
      }
      va = xbox_HeapAlloc(size, 16);
      if (va)
@@ -3109,7 +3561,7 @@ index c65ba43..fe7b811 100644
      g_eax = va;
  }
  
-@@ -7500,9 +8068,15 @@ static void bridge_NtCreateTimer(void)
+@@ -7500,9 +8363,15 @@ static void bridge_NtCreateTimer(void)
      HANDLE h;
  
      (void)STACK_ARG(1);
@@ -3127,7 +3579,7 @@ index c65ba43..fe7b811 100644
      if (!h) {
          fprintf(stderr, "  [KERNEL] NtCreateTimer: CreateWaitableTimerW failed (error %u)\n",
                  GetLastError());
-@@ -7662,17 +8236,43 @@ static void bridge_NtSetIoCompletion(void)
+@@ -7662,17 +8531,43 @@ static void bridge_NtSetIoCompletion(void)
  }
  
  /* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes) --- */
@@ -3180,7 +3632,20 @@ index c65ba43..fe7b811 100644
  }
  
  /* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) --- */
-@@ -9371,14 +9971,218 @@ static int guest_cpu_enabled(void)
+@@ -7818,10 +8713,8 @@ static void bridge_PsCreateSystemThread(void)
+                 if (!stack_top) {
+                     bridge_run_thread_inline(fn, start_context1, start_context2);
+                 } else {
+-                    HANDLE th = bridge_spawn_thread(fn, start_context1,
+-                                                    start_context2, stack_top);
+-                    if (xbox_handle_ptr && th)
+-                        bridge_write_handle(xbox_handle_ptr, th);
++                    bridge_spawn_guest_thread(fn, start_context1, start_context2,
++                                              stack_top, xbox_handle_ptr);
+                 }
+             }
+         } else {
+@@ -9371,14 +10264,218 @@ static int guest_cpu_enabled(void)
      return g_guest_cpu_on;
  }
  
@@ -3399,7 +3864,7 @@ index c65ba43..fe7b811 100644
      }
  }
  
-@@ -9391,11 +10195,160 @@ void guest_cpu_part(void)
+@@ -9391,11 +10488,160 @@ void guest_cpu_part(void)
      t_guest_thread = 0;
  }
  
@@ -3561,7 +4026,7 @@ index c65ba43..fe7b811 100644
      if (held) {                        /* let other guest threads run meanwhile */
          t_guest_held = 0;
          LeaveCriticalSection(&g_guest_cpu);
-@@ -9403,11 +10356,16 @@ static void kernel_thunk_dispatch(void)
+@@ -9403,11 +10649,16 @@ static void kernel_thunk_dispatch(void)
      t_dispatch_depth++;
      kernel_thunk_dispatch_body();
      t_dispatch_depth--;
@@ -3579,7 +4044,7 @@ index c65ba43..fe7b811 100644
          t_guest_held = 1;
      }
      (void)held;
-@@ -9447,9 +10405,9 @@ static void kernel_thunk_dispatch_body(void)
+@@ -9447,9 +10698,9 @@ static void kernel_thunk_dispatch_body(void)
  
      {
          static DWORD last_summary_tick = 0;
@@ -3591,7 +4056,7 @@ index c65ba43..fe7b811 100644
              fprintf(stderr, "  [KERNEL] summary: %lld total calls, latest ordinal %u (slot %d) esp=0x%08X\n",
                      g_kernel_call_count, ordinal, slot, g_esp);
              /* And which ones, ranked. "Latest" names whatever the sample
-@@ -9671,7 +10629,7 @@ void xbox_kernel_bridge_init(void)
+@@ -9671,7 +10922,7 @@ void xbox_kernel_bridge_init(void)
      /* The thunk table lives in .rdata which is marked PAGE_READONLY.
       * Temporarily make it writable so we can patch the ordinals. */
      VirtualProtect(
@@ -3600,7 +4065,7 @@ index c65ba43..fe7b811 100644
          g_thunk_table_count * 4,
          PAGE_READWRITE,
          &old_protect
-@@ -9749,7 +10707,7 @@ void xbox_kernel_bridge_init(void)
+@@ -9749,7 +11000,7 @@ void xbox_kernel_bridge_init(void)
          DWORD scan_protect;
          uint32_t low = g_thunk_table_base - LOOKBEHIND * 4;
  
@@ -3609,7 +4074,7 @@ index c65ba43..fe7b811 100644
                         LOOKBEHIND * 4, PAGE_READWRITE, &scan_protect);
  
          for (i = 1; i <= LOOKBEHIND; i++) {
-@@ -9778,13 +10736,13 @@ void xbox_kernel_bridge_init(void)
+@@ -9778,13 +11029,13 @@ void xbox_kernel_bridge_init(void)
                      va, g_slot_ordinals[slot], slot);
          }
  
@@ -13715,6 +14180,97 @@ index 8e9325e..c48a825 100644
  #define xmm0 g_xmm0
  #define xmm1 g_xmm1
  #define xmm2 g_xmm2
+diff --git i/tests/kernel_bridge/README.md w/tests/kernel_bridge/README.md
+index 8d73d55..e3e6ce5 100644
+--- i/tests/kernel_bridge/README.md
++++ w/tests/kernel_bridge/README.md
+@@ -22,7 +22,8 @@ both places rather than only one.
+ 
+ ## What it guarantees
+ 
+-Four checks, all on ordinal 173, `MmGetPhysicalAddress`.
++Checks on ordinal 173, `MmGetPhysicalAddress`, and ordinal 197,
++`NtDuplicateObject`.
+ 
+ **A thunk entry resolves to a bridge entry point.** Given an import in the
+ form an XBE stores it (`0x80000000 | ordinal`), `xbox_kernel_bridge_init()`
+@@ -41,6 +42,14 @@ past the return address and the four bytes of argument. A wrong
+ `stdcall_args_for_ordinal` entry corrupts the caller's frame some distance
+ from the call, with nothing naming the ordinal.
+ 
++**Ordinal 197 duplicates the guest's pseudo-handles.** `NtCurrentThread()`
++and `NtCurrentProcess()` are the 32-bit values -2 and -1. A by-value handle
++token that is not a table token must be sign-extended for these two: widened
++with zero extension they are not the host's pseudo-handles, so Windows fails
++the duplicate and the POSIX shim dereferences the value as an object and
++faults. Each call must succeed, write a target token, and pop 12 bytes of
++arguments.
++
+ ## Why this is a separate project
+ 
+ Two reasons, one practical and one about what the checks are worth.
+diff --git i/tests/kernel_bridge/test_main.c w/tests/kernel_bridge/test_main.c
+index 9392fe3..3db06ff 100644
+--- i/tests/kernel_bridge/test_main.c
++++ w/tests/kernel_bridge/test_main.c
+@@ -69,9 +69,10 @@ int main(void)
+     }
+     g_xbox_mem_offset = (ptrdiff_t)mem;
+ 
+-    /* One import, in the form an XBE stores it: 0x80000000 | ordinal. */
++    /* Two imports, in the form an XBE stores them: 0x80000000 | ordinal. */
+     *(uint32_t *)(mem + THUNK_VA) = 0x80000000u | 173u;
+-    xbox_kernel_set_thunk_address(THUNK_VA, 1);
++    *(uint32_t *)(mem + THUNK_VA + 4) = 0x80000000u | 197u;
++    xbox_kernel_set_thunk_address(THUNK_VA, 2);
+     xbox_kernel_bridge_init();
+ 
+     /* bridge_init rewrites the entry in place to a synthetic VA. */
+@@ -103,6 +104,44 @@ int main(void)
+               "ordinal 173 pops its stdcall argument", detail);
+     }
+ 
++    /* Ordinal 197, NtDuplicateObject(Source, &Target, Options), on the
++     * guest's pseudo-handles. They are 32-bit -1 (current process) and -2
++     * (current thread); widened without sign extension they are no handle
++     * at all, and the duplicate fails (Windows) or faults (POSIX shim). A
++     * title duplicating NtCurrentThread() to keep a handle to itself is the
++     * case that found this. */
++    fn = recomp_lookup_kernel(*(uint32_t *)(mem + THUNK_VA + 4));
++    check(fn != NULL, "ordinal 197 resolves to a bridge entry point", NULL);
++    if (fn) {
++        static const struct { uint32_t src; const char *what; } pseudo[] = {
++            { 0xFFFFFFFEu, "NtDuplicateObject(NtCurrentThread()) succeeds" },
++            { 0xFFFFFFFFu, "NtDuplicateObject(NtCurrentProcess()) succeeds" },
++        };
++        const uint32_t TARGET_VA = 0x30000;
++        for (size_t k = 0; k < sizeof pseudo / sizeof pseudo[0]; k++) {
++            uint32_t *sp = (uint32_t *)(mem + STACK_VA);
++            sp[0] = 0xBEEF0002u;      /* guest return address */
++            sp[1] = pseudo[k].src;    /* SourceHandle */
++            sp[2] = TARGET_VA;        /* TargetHandle (out) */
++            sp[3] = 0x2u;             /* DUPLICATE_SAME_ACCESS */
++            *(uint32_t *)(mem + TARGET_VA) = 0;
++            g_esp = STACK_VA;
++            g_eax = 0xDEADBEEFu;
++            fn();
++
++            char detail[128];
++            snprintf(detail, sizeof detail,
++                     "status 0x%08X, target 0x%08X", g_eax,
++                     *(uint32_t *)(mem + TARGET_VA));
++            check(g_eax == 0 && *(uint32_t *)(mem + TARGET_VA) != 0,
++                  pseudo[k].what, detail);
++            snprintf(detail, sizeof detail, "esp is 0x%08X, expected 0x%08X",
++                     g_esp, STACK_VA + 16);
++            check(g_esp == STACK_VA + 16,
++                  "ordinal 197 pops its three stdcall arguments", detail);
++        }
++    }
++
+     VirtualFree(mem, 0, MEM_RELEASE);
+     printf("\n%d failure(s)\n", failures);
+     return failures ? 1 : 0;
 diff --git i/tests/kernel_eeprom_settings/CMakeLists.txt w/tests/kernel_eeprom_settings/CMakeLists.txt
 new file mode 100644
 index 0000000..42f6fa3
@@ -14461,20 +15017,16 @@ index 0000000..20648a5
 +}
 diff --git i/tests/kernel_memory_bridge_posix/CMakeLists.txt w/tests/kernel_memory_bridge_posix/CMakeLists.txt
 new file mode 100644
-index 0000000..633036a
+index 0000000..5ce796e
 --- /dev/null
 +++ w/tests/kernel_memory_bridge_posix/CMakeLists.txt
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,24 @@
 +cmake_minimum_required(VERSION 3.20)
 +project(kernel_memory_bridge_posix_test C)
 +# Kernel memory and file bridges, driven through the thunk dispatcher against
 +# a real mapped guest window (xbox_MemoryLayoutInit on the synthetic XBE), so
 +# the contiguous window at 0x80000000 exists. POSIX-only because it points the
 +# save directory at a temporary one through XDG_DATA_HOME.
-+#
-+# Known failures on this v0.13.1 base: the 7 checks on guest thread objects
-+# (ObReferenceObjectByHandle, NtDuplicateObject tokens). The feature is
-+# upstream's e7462cf, which is not in this tree.
 +if(WIN32)
 +    message(FATAL_ERROR "This regression covers the POSIX host")
 +endif()
@@ -14495,10 +15047,10 @@ index 0000000..633036a
 +                     PROPERTIES ENVIRONMENT RECOMP_HEAP_RECLAIM=1)
 diff --git i/tests/kernel_memory_bridge_posix/test_main.c w/tests/kernel_memory_bridge_posix/test_main.c
 new file mode 100644
-index 0000000..5fb3363
+index 0000000..4858697
 --- /dev/null
 +++ w/tests/kernel_memory_bridge_posix/test_main.c
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,428 @@
 +/*
 + * Kernel thread objects and file bridges, through the path a title takes.
 + *
@@ -14558,20 +15110,24 @@ index 0000000..5fb3363
 +       ORD_NTCREATE = 190, ORD_NTFREE = 199, ORD_NTSETINFO = 226,
 +       ORD_KEWAIT = 159, ORD_NTDUP = 197, ORD_NTWAIT = 233, ORD_OBREF = 246,
 +       ORD_OBDEREF = 250, ORD_PSCREATE = 255, ORD_PSTERM = 258,
-+       ORD_NTWRITE = 236, ORD_NTQUERYINFO = 211 };
++       ORD_NTWRITE = 236, ORD_NTQUERYINFO = 211, ORD_KEQUERYPRIO = 124,
++       ORD_KESETPRIO = 143 };
 +static const uint32_t ORDS[] = { ORD_MMALLOC, ORD_MMALLOCEX, ORD_MMFREE,
 +    ORD_MMQUERYSIZE, ORD_NTALLOC, ORD_NTCLOSE, ORD_NTCREATE, ORD_NTFREE,
 +    ORD_NTSETINFO, ORD_KEWAIT, ORD_NTDUP, ORD_NTWAIT, ORD_OBREF, ORD_OBDEREF,
-+    ORD_PSCREATE, ORD_PSTERM, ORD_NTWRITE, ORD_NTQUERYINFO };
++    ORD_PSCREATE, ORD_PSTERM, ORD_NTWRITE, ORD_NTQUERYINFO,
++    ORD_KEQUERYPRIO, ORD_KESETPRIO };
 +#define NORDS (sizeof ORDS / sizeof ORDS[0])
 +
 +static uint32_t g_thunks, g_stack, g_scratch;
-+static volatile int g_worker_go;
++static volatile int g_worker_go, g_own_prio;
++static __thread uint32_t t_stack;   /* a worker's argument area, else g_stack */
 +
 +/* stdcall: return address, then the arguments. */
 +static uint32_t call(uint32_t ordinal, int argc, const uint32_t *argv)
 +{
 +    unsigned i;
++    uint32_t sp = t_stack ? t_stack : g_stack;
 +    recomp_func_t fn = NULL;
 +
 +    for (i = 0; i < NORDS; i++)
@@ -14582,10 +15138,10 @@ index 0000000..5fb3363
 +        failures++;
 +        return 0xFFFFFFFFu;
 +    }
-+    G32(g_stack) = 0xBEEF0001u;
++    G32(sp) = 0xBEEF0001u;
 +    for (i = 0; i < (unsigned)argc; i++)
-+        G32(g_stack + 4 + 4 * i) = argv[i];
-+    g_esp = g_stack;
++        G32(sp + 4 + 4 * i) = argv[i];
++    g_esp = sp;
 +    g_eax = 0xDEADBEEFu;
 +    fn();
 +    return g_eax;
@@ -14606,6 +15162,18 @@ index 0000000..5fb3363
 +/* Runs on the worker's own thread and stack (g_esp is thread-local). */
 +static void worker_returns(void)
 +{
++    uint32_t esp = g_esp, out = esp - 0x40, obj;
++
++    /* Here and not on the main thread: the POSIX shim tracks no priority for
++     * a thread it did not create. */
++    t_stack = esp - 0x80;
++    CALL(ORD_OBREF, 0xFFFFFFFEu, 0, out);
++    obj = G32(out);
++    CALL(ORD_KESETPRIO, obj, 1);
++    g_own_prio = (int)CALL(ORD_KEQUERYPRIO, obj);
++    g_ecx = obj;
++    lookup_ord(ORD_OBDEREF)();
++    g_esp = esp;
 +    g_eax = 7;
 +}
 +
@@ -14819,6 +15387,11 @@ index 0000000..5fb3363
 +    st = CALL(ORD_NTWAIT, h, 0, zero);
 +    snprintf(d, sizeof d, "status 0x%08X", st);
 +    check(st == 0x102, "NtWaitForSingleObject times out while it runs", d);
++    st = CALL(ORD_KESETPRIO, obj, 2);
++    snprintf(d, sizeof d, "previous %d, now %d", (int)st,
++             (int)CALL(ORD_KEQUERYPRIO, obj));
++    check(st == 0 && CALL(ORD_KEQUERYPRIO, obj) == 2,
++          "KeSetBasePriorityThread acts on the object's thread", d);
 +
 +    g_worker_go = 1;
 +    st = CALL(ORD_NTWAIT, h, 0, 0);
@@ -14839,6 +15412,8 @@ index 0000000..5fb3363
 +    dup = G32(g_scratch + 0x108);
 +    st = CALL(ORD_NTWAIT, h2, 0, 0);
 +    check(st == 0, "a worker that returns can be waited on", NULL);
++    check(g_own_prio == 1,
++          "KeSetBasePriorityThread acts on the caller's own object", NULL);
 +    obj2 = obref(dup);
 +    snprintf(d, sizeof d, "object 0x%08X signal %u exit 0x%08X", obj2,
 +             obj2 ? G32(obj2 + 4) : 0, obj2 ? G32(obj2 + 0x120) : 0);
@@ -14861,6 +15436,8 @@ index 0000000..5fb3363
 +    obj = obref(0xFFFFFFFEu);
 +    check(obj && obj != 0xCCCCCCCCu && G8(obj) == 6 && G32(obj + 4) == 0,
 +          "NtCurrentThread has an unsignalled object", NULL);
++    check(CALL(ORD_KEQUERYPRIO, obj) == 0,
++          "a worker's priority leaves the caller's alone", NULL);
 +    obderef(obj);
 +}
 +
