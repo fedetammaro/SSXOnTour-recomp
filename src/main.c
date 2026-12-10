@@ -905,6 +905,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
          * screen; elsewhere RECOMP_ASPECT as given, else 4:3), then the window's whenever it is resized (vkr_backend.c
          * follow_window); "1" = 16:9, "W:H" = that, "0" = none (4:3).
          * Narrower than 4:3: none. */
+        extern double ssx3_ParseAspect(const char *ws, double auto_a);   /* game_hooks.c */
         const char *ws = getenv("RECOMP_WIDESCREEN");
         double a = 0;
         if (ws && !strcmp(ws, "auto")) {
@@ -916,13 +917,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             const char *e = getenv("RECOMP_ASPECT");
             a = e ? atof(e) : 0;
 #endif
-        } else if (ws && strchr(ws, ':')) {
-            double w = atof(ws), h = atof(strchr(ws, ':') + 1);
-            a = h > 0 ? w / h : 0;
-        } else if (ws && *ws && *ws != '0') {
-            a = 16.0 / 9.0;
         }
-        if (a > 4.0 / 3.0 + 0.01 && a < 8.0) {
+        a = ssx3_ParseAspect(ws, a);
+        if (a > 0) {
             char buf[32];
             snprintf(buf, sizeof buf, "%.4f", a);
             _putenv_s("RECOMP_ASPECT", buf);

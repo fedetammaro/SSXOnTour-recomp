@@ -284,12 +284,26 @@ void live_set_hud_edges(int on);
 
   and in the toolkit: `void xbox_FramebufferSetFullscreen(int on);` (any thread, done by the window thread) and `int xbox_FramebufferIsFullscreen(void);`
 
-- [ ] **Step 1:** Toolkit: add both functions. F11 and the new call share one code path. Commit on `ssxot/backports`, and regenerate the patch file the way the previous patch commit (`ba0d571`) did.
-- [ ] **Step 2:** Backend: one waiting request behind a mutex, applied in the flip next to `follow_window()`. Any change of aspect or HUD goes through the same place. Move `main.c`'s aspect parsing into one function used by both.
-- [ ] **Step 3:** Add a test hook in the style of `RECOMP_MBLUR_TEST`: `RECOMP_LIVE_TEST="<ms>:<name>=<value>,..."` sends requests at set times, using the names `res msaa aniso crt ink aspect hud fullscreen`.
-- [ ] **Step 4:** Run a race headless and change every setting once, then `res` five times within 50 ms. Expected: each logged once as applied, the five as one rebuild with the last value, no Vulkan error, and screenshots before and after that differ as they should.
-- [ ] **Step 5:** On a real window, press F11. Expected: `xbox_FramebufferIsFullscreen()` follows it (logged).
-- [ ] **Step 6:** Run ctest, then commit: `Live settings: apply changes between frames`
+- [x] **Step 1:** Toolkit: add both functions. F11 and the new call share one code path. Commit on `ssxot/backports`, and regenerate the patch file the way the previous patch commit (`ba0d571`) did.
+- [x] **Step 2:** Backend: one waiting request behind a mutex, applied in the flip next to `follow_window()`. Any change of aspect or HUD goes through the same place. Move `main.c`'s aspect parsing into one function used by both.
+- [x] **Step 3:** Add a test hook in the style of `RECOMP_MBLUR_TEST`: `RECOMP_LIVE_TEST="<ms>:<name>=<value>,..."` sends requests at set times, using the names `res msaa aniso crt ink aspect hud fullscreen`.
+- [x] **Step 4:** Run a race headless and change every setting once, then `res` five times within 50 ms. Expected: each logged once as applied, the five as one rebuild with the last value, no Vulkan error, and screenshots before and after that differ as they should.
+- [x] **Step 5:** On a real window, press F11. Expected: `xbox_FramebufferIsFullscreen()` follows it (logged).
+- [x] **Step 6:** Run ctest, then commit: `Live settings: apply changes between frames`
+
+**Result (2026-12-10): done.** In a headless race every setting was changed once and applied once; five resolutions sent
+over 120 ms gave one rebuild, and one above the GPU's limit was refused with the old one kept. The validation layer gave
+only the three old kinds of message. F11 was tried on a Wayland window in a virtual compositor (`kwin_wayland --virtual`),
+the key itself sent by a small preloaded library.
+
+- A request waits until none newer has come for 50 ms, so `live_result` says 0 for a few frames after each step.
+- The first use ever of an MSAA level compiles its shaders: up to 1.5 s in one frame. The driver keeps them, and later
+  switches cost one frame of about 85 ms.
+- The software renderer has no live settings: `live_result` is always -1.
+
+For Task 6: the limits (`vkr_msaa_ok`, `vkr_max_aniso`) need the backend's renderer, which is private to
+`vkr_backend.c`: add two small calls to `live_settings.h`. Before any request `live_result` already gives what is in use.
+`xbox_FramebufferIsFullscreen()` gives the new value at once after a request. A build without Vulkan has no `live_*`.
 
 ---
 
@@ -372,3 +386,14 @@ Decisions:
 - [ ] **Step 5:** Run ctest for the port, and the toolkit's own tests. Expected: all pass.
 - [ ] **Step 6:** Commit, push, and open the pull request with `gh pr create -R fedetammaro/SSXOnTour-recomp`. It has: the work done, the main files, a functional improvement as the expected outcome, before and after screenshots (Options, Graphics, Effects), and what was not checked (Windows, web, Steam Deck).
 - [ ] **Step 7:** Ask the user to try it on the Steam Deck in Game Mode. Do not merge.
+
+---
+
+## After all the tasks
+
+- [ ] **TODO: the renderer's old Vulkan validation messages** (found in Task 4, older than this plan). On its own branch
+  and pull request, after this one is merged. Done when `vkr_settings_test` gives no message under
+  `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`.
+  - `VkShaderModuleCreateInfo-pCode-08740`: enable `shaderDemoteToHelperInvocation` on the device
+  - `vkCmdCopyBufferToImage-srcBuffer-00174`: give the upload buffer `VK_BUFFER_USAGE_TRANSFER_SRC_BIT`
+  - `VkImageViewCreateInfo-image-04441`: make no views of the transfer-only images `down` and `resolved`

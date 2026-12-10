@@ -10,6 +10,7 @@ int ssx3_InGame(void);
 int ssx3_InGameMenuUp(void);
 int ssx3_WidescreenNow(void);
 void ssx3_SetAspect(float a);
+double ssx3_ParseAspect(const char *ws, double auto_a);
 
 #define LO        0x0036E000u       /* the buffer covers both addresses */
 #define EVENT_ON  0x0036E71Cu
@@ -56,6 +57,19 @@ int main(void)
     poke(EVENT_ON, 1);
     ssx3_SetAspect(4.0f / 3.0f);
     CHECK(!ssx3_WidescreenNow());
+
+    /* RECOMP_WIDESCREEN's values: width / height, 0 = no widescreen. */
+    CHECK(ssx3_ParseAspect("16:9", 0) == 16.0 / 9.0);
+    CHECK(ssx3_ParseAspect("32:9", 0) == 32.0 / 9.0);
+    CHECK(ssx3_ParseAspect("1", 0) == 16.0 / 9.0);
+    CHECK(ssx3_ParseAspect("auto", 1.6) == 1.6);
+    CHECK(ssx3_ParseAspect("auto", 0) == 0);
+    CHECK(ssx3_ParseAspect("0", 1.6) == 0);
+    CHECK(ssx3_ParseAspect("4:3", 1.6) == 0);
+    CHECK(ssx3_ParseAspect("16:0", 1.6) == 0);
+    CHECK(ssx3_ParseAspect("80:9", 1.6) == 0);      /* wider than 8:1 */
+    CHECK(ssx3_ParseAspect("", 1.6) == 0);
+    CHECK(ssx3_ParseAspect(NULL, 1.6) == 0);
 
     if (fails) return 1;
     puts("ingame_hooks_test: ok");
