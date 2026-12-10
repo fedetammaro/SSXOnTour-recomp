@@ -18,100 +18,13 @@ import shutil
 import struct
 import sys
 
+from apt import big_read, big_write, const_names, refpack_pack, refpack_unpack
+
 SHOPS = ('beauty_shop', 'clothing_shop', 'gear_shop')
 VIV = 'data/fe/screens/screens.viv'
 
 
-# --- archives -------------------------------------------------------------------------------------
-
-def big_read(d):
-    """BIGF archive -> [(name, bytes)]."""
-    n = struct.unpack('>I', d[8:12])[0]
-    p, out = 16, []
-    for _ in range(n):
-        off, size = struct.unpack('>II', d[p:p + 8])
-        if off + size > len(d):
-            raise ValueError('member past the end of the archive')
-        p += 8
-        e = d.index(b'\0', p)
-        out.append((d[p:e].decode('latin1'), d[off:off + size]))
-        p = e + 1
-    return out
-
-
-def big_write(ents):
-    """[(name, bytes)] -> BIGF archive, entries 128-byte aligned like the game's."""
-    hdr = 16 + sum(8 + len(nm) + 1 for nm, _ in ents)
-    first = (hdr + 127) & ~127
-    body, offs = bytearray(), []
-    for _, data in ents:
-        offs.append(first + len(body))
-        body += data + b'\0' * (-len(data) % 128)
-    h = bytearray(b'BIGF') + struct.pack('<I', first + len(body)) + struct.pack('>II', len(ents), hdr)
-    for (nm, data), o in zip(ents, offs):
-        h += struct.pack('>II', o, len(data)) + nm.encode('latin1') + b'\0'
-    return bytes(h + b'\0' * (first - len(h)) + body)
-
-
-def refpack_unpack(d):
-    assert d[1] == 0xFB, 'not RefPack'
-    p = 2 + (3 if d[0] & 0x01 else 0)
-    n = 4 if d[0] & 0x80 else 3
-    size = int.from_bytes(d[p:p + n], 'big')
-    p += n
-    out = bytearray()
-    while p < len(d):
-        b0 = d[p]
-        if b0 < 0x80:
-            b1 = d[p + 1]; p += 2
-            lit = b0 & 3; ln = ((b0 >> 2) & 7) + 3; off = ((b0 & 0x60) << 3) + b1 + 1
-        elif b0 < 0xC0:
-            b1, b2 = d[p + 1], d[p + 2]; p += 3
-            lit = b1 >> 6; ln = (b0 & 0x3F) + 4; off = ((b1 & 0x3F) << 8) + b2 + 1
-        elif b0 < 0xE0:
-            b1, b2, b3 = d[p + 1], d[p + 2], d[p + 3]; p += 4
-            lit = b0 & 3; ln = ((b0 & 0x0C) << 6) + b3 + 5; off = ((b0 & 0x10) << 12) + (b1 << 8) + b2 + 1
-        elif b0 < 0xFC:
-            lit = ((b0 & 0x1F) << 2) + 4; p += 1
-            out += d[p:p + lit]; p += lit
-            continue
-        else:
-            lit = b0 & 3; p += 1
-            out += d[p:p + lit]
-            break
-        out += d[p:p + lit]; p += lit
-        s = len(out) - off
-        for i in range(ln):
-            out.append(out[s + i])
-    assert len(out) == size, (len(out), size)
-    return bytes(out)
-
-
-def refpack_pack(raw):
-    """RefPack with literal blocks only: what the game's decoder reads, without a compressor."""
-    out = bytearray([0x10, 0xFB]) + len(raw).to_bytes(3, 'big')
-    p = 0
-    while len(raw) - p >= 4:
-        n = min(112, (len(raw) - p) & ~3)
-        out.append(0xE0 + n // 4 - 1)
-        out += raw[p:p + n]
-        p += n
-    out.append(0xFC + len(raw) - p)
-    out += raw[p:]
-    return bytes(out)
-
-
 # --- APT --------------------------------------------------------------------------------------------
-
-def const_names(c):
-    """Apt constant file -> names (None for non-strings: registers, numbers)."""
-    n, start = struct.unpack('<II', c[0x18:0x20])
-    names = []
-    for i in range(n):
-        t, v = struct.unpack('<II', c[start + 8 * i:start + 8 * i + 8])
-        names.append(c[v:c.index(b'\0', v)].decode('latin1') if t == 1 else None)
-    return names
-
 
 def handler_pool(a, names):
     """The constant pool (ActionConstantPool, 0x88) that names the shop's handler calls."""

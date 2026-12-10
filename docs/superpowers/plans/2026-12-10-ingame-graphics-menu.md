@@ -128,13 +128,15 @@ for Task 7:
   - `Movie.rename(old: str, new: str)`: in every string of both files that contains `old`; `ValueError` unless both have the same length
   - `Movie.clone_char(index: int) -> int`: deep copy of a character, returns the new index
   - `Movie.place(sprite: int, frame: int, like: str, name: str, char: int, dx: float, dy: float, depth: int)`: copy of the placement called `like`
-  - `Movie.script(sprite: int) -> list` and `Movie.set_script(sprite: int, ops: list)`: the script as `(op, args)` items with jump targets as labels; written back at the end of the file
+  - `Movie.scripts() -> list`: every script as `(where, slot)`; `where` is `('init', sprite)`, `('frame', sprite, frame)` or `('event', sprite, frame, placement)`
+  - `Movie.script(slot: int) -> list` and `Movie.set_script(slot: int, ops: list)`: the script as `(op, args)` items with jump targets as labels; written back at the end of the file
   - `Movie.check()`: `ValueError` when two users share a record, a script or a constant list that the loader rewrites
 
 What the loader rewrites, so what `check()` covers: frame item records, event lists, script streams, and the pointer
-lists of `0x96` (push) and `0x88` (constant pool). Instructions with 4-byte arguments align them to 4.
+lists of `0x96` (push) and `0x88` (constant pool). Instructions with 4-byte arguments align them to 4, except `0xB4`
+(float) and `0xB7` (integer), which follow the opcode directly.
 
-- [ ] **Step 1: Write the failing tests.** Synthetic, always run:
+- [x] **Step 1: Write the failing tests.** Synthetic, always run:
   - `add_const` twice with the same text returns the same index; the text is read back after `save()`
   - `rename('optionsmenu', 'graphic')` raises `ValueError`
   - `check()` raises on a hand-made movie where two push instructions use one list
@@ -142,10 +144,19 @@ lists of `0x96` (push) and `0x88` (constant pool). Instructions with 4-byte argu
   With `game/` present, on `optionsmenu`, `extras` and `hudoption`:
   - `set_script(s, script(s))` on every script, then reading again, gives the same list of operations
   - `check()` passes on the original, and after `clone_char(147)` and `place(...)`
-- [ ] **Step 2:** Run `python3 tests/apt_test.py`. Expected: FAIL, no module `apt`.
-- [ ] **Step 3:** Move the helpers, then implement `Movie`. An unknown instruction raises `ValueError` with its offset: never guess a length.
-- [ ] **Step 4:** Run `ctest --test-dir build-linux -R 'apt|shop' --output-on-failure`. Expected: both pass, with `shop_preview_mod_test.py` unchanged.
-- [ ] **Step 5:** Commit: `tools: read and edit EA menu movies`
+- [x] **Step 2:** Run `python3 tests/apt_test.py`. Expected: FAIL, no module `apt`.
+- [x] **Step 3:** Move the helpers, then implement `Movie`. An unknown instruction raises `ValueError` with its offset: never guess a length.
+- [x] **Step 4:** Run `ctest --test-dir build-linux -R 'apt|shop' --output-on-failure`. Expected: both pass, with `shop_preview_mod_test.py` unchanged.
+- [x] **Step 5:** Commit: `tools: read and edit EA menu movies`
+
+**Result (2026-12-10): done.** The instruction lengths come from the game's loader (`sub_0025CE94`) and its
+instruction table, not from general knowledge of Flash. A script is named by its slot, not by its sprite, because one
+sprite holds several. Of the 658 menu movies read from `screens.viv` (8 archives are packed and were not tried), 657
+pass `check()` and a rewrite of every script; the other has a morph shape and is refused. An Options screen rewritten
+this way runs like the original.
+
+For Task 7: `put_string`, `set_u32`, `frames`, `items` and `set_items` change what `place` and `set_script` do not
+(a text's label is at +52 of its record, a placement's character at +12).
 
 ---
 

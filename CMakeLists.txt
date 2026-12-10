@@ -257,6 +257,8 @@ else()
     if(Python3_FOUND)
         add_test(NAME shop_preview_mod_test
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/shop_preview_mod_test.py)
+        # Reading and editing menu movies (tools/apt.py).
+        add_test(NAME apt_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/apt_test.py)
     endif()
 endif()
 
