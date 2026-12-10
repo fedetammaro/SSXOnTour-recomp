@@ -34,6 +34,7 @@
 #endif
 #include "log.h"
 #include "journal.h"
+#include "settings.h"
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -927,6 +928,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         } else {
             _putenv_s("RECOMP_ASPECT", "");
         }
+    }
+    {
+        /* The graphics pages' rows (gfx_rows.c): the file the launcher made
+         * these variables from, or the variables themselves. */
+        const char *ini = getenv("RECOMP_SETTINGS_INI");
+        if (ini && *ini)
+            settings_load(ini);
+        else
+            settings_load_env();
     }
 #ifdef _WIN32
     /* RECOMP_USB_PADS: as many emulated pads as XInput controllers are

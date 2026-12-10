@@ -326,7 +326,7 @@ int  gfx_step(int page, int row, int how);     /* 1 = changed */
 Page 0: RESOLUTION, ASPECT RATIO, FULLSCREEN, HUD AT EDGES, ANTI-ALIASING, TEXTURE FILTER, EFFECTS (text empty).
 Page 1: CRT, INK & COLOR, COLOR, SHARPEN, LINES.
 
-- [ ] **Step 1: Write the failing test,** with stand-ins for the renderer and window calls, asserting:
+- [x] **Step 1: Write the failing test,** with stand-ins for the renderer and window calls, asserting:
   - page 0 has 7 rows, page 1 has 5, pages 2 and -1 have 0
   - Right on `2160P` changes nothing; A on `2160P` gives `AUTO`; Left on `AUTO` changes nothing
   - with a 4X limit, Right on `4X` changes nothing and A gives `OFF`
@@ -335,10 +335,21 @@ Page 1: CRT, INK & COLOR, COLOR, SHARPEN, LINES.
   - after F11 (stand-in says windowed), FULLSCREEN reads `OFF`
   - when the renderer refuses, the row goes back to the old text and nothing is marked changed
   - row 7, row -1 and `how` 3 return 0
-- [ ] **Step 2:** Run it. Expected: FAIL to link.
-- [ ] **Step 3:** Implement. Auto resolution uses `RECOMP_RES_AUTO`, or 480 without it. `GfxSave` calls `settings_save()` and logs one warning when it fails, or when there is no `RECOMP_SETTINGS_INI`.
-- [ ] **Step 4:** Connect the three menu functions to it, removing Task 1's fixed row. Run ctest. Expected: all pass.
-- [ ] **Step 5:** Commit: `Graphics menu: rows, limits and saving`
+- [x] **Step 2:** Run it. Expected: FAIL to link.
+- [x] **Step 3:** Implement. Auto resolution uses `RECOMP_RES_AUTO`, or 480 without it. `GfxSave` calls `settings_save()` and logs one warning when it fails, or when there is no `RECOMP_SETTINGS_INI`.
+- [x] **Step 4:** Connect the three menu functions to it, removing Task 1's fixed row. Run ctest. Expected: all pass.
+- [x] **Step 5:** Commit: `Graphics menu: rows, limits and saving`
+
+**Result (2026-12-10): done.** The rows are in their own file, `src/gfx_rows.c`, so that the test builds without the
+game's generated code; `gfx_menu.c` only talks to the menus. With Task 1's throwaway entry, A stepped RESOLUTION through
+720P, 1080P and 1440P in the game: the label, the picture and `launcher.ini` followed, and the file's other lines stayed.
+
+For Task 7:
+- `GfxState` has one more number, `w`: 1 = the renderer has not answered yet, read again next frame.
+- A change counts, and is saved, only once the renderer has taken it (50 ms and a few frames). A player who steps and
+  presses B at once leaves before that, so **the Options page must call `GfxSave` when it opens, too**. It writes
+  nothing when nothing is new.
+- EFFECTS has an empty text, and `GfxStep` does nothing on it: the page's script opens the second page.
 
 ---
 
@@ -359,6 +370,7 @@ Decisions:
 - Each row has its label and a second text field, `value`, 230 units to the right. Row distance is 27 units on the Graphics page, and stays 37 on Effects.
 - A page reads `GfxState` when it opens and after each step. While a change is waiting it reads again each frame.
 - Left, Right and A call `GfxStep`. A on EFFECTS opens the second page. B calls `GfxSave`, then goes back.
+- Options calls `GfxSave` when it opens: a change made just before B is saved there (see Task 6's result).
 - Titles are the literal texts `Graphics` and `Effects`.
 
 - [ ] **Step 1: Write the failing tests:**

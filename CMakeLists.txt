@@ -70,6 +70,8 @@ set(GAME_SOURCES
     src/ssxot_overrides.c
     src/game_hooks.c
     src/gfx_menu.c
+    src/gfx_rows.c
+    src/settings.c
     src/thread_dump.c
     src/mmio_posix.c
     src/web_platform.c
@@ -246,6 +248,10 @@ else()
     # The settings shared by the launcher and the game, and launcher.ini (tests/settings_test.c).
     add_executable(settings_test tests/settings_test.c src/settings.c)
     add_test(NAME settings_test COMMAND settings_test)
+    # The rows of the in-game graphics pages (tests/gfx_menu_test.c).
+    add_executable(gfx_menu_test tests/gfx_menu_test.c src/gfx_rows.c src/settings.c src/log.c)
+    target_compile_definitions(gfx_menu_test PRIVATE SSX3_VULKAN=1)
+    add_test(NAME gfx_menu_test COMMAND gfx_menu_test)
     # The texture dump skips surfaces redrawn every frame (tests/hdtex_dump_test.c).
     add_executable(hdtex_dump_test tests/hdtex_dump_test.c src/vk/vkr_hdtex.c)
     add_test(NAME hdtex_dump_test COMMAND hdtex_dump_test)

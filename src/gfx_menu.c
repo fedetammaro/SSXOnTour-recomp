@@ -4,9 +4,10 @@
  * The menus are scripts; the game gives them functions by name
  * (sub_0009D060 fills the `Options` object). Three more are added here:
  *
- *   Options.GfxState(page)           -> object: n, t0..t6 (text), d0..d6 (1 = greyed out)
+ *   Options.GfxState(page)           -> object: n, t0..t6 (text), d0..d6 (1 = greyed out),
+ *                                       w (1 = a change is waiting: read again next frame)
  *   Options.GfxStep(page, row, how)  how: 0 Left, 1 Right, 2 A
- *   Options.GfxSave()
+ *   Options.GfxSave()                a change still waiting is left for the next call
  *
  * A menu function is cdecl without arguments: it reads the call's arguments
  * with sub_00087A30(index) and returns a script object in eax.
@@ -30,11 +31,6 @@ extern void sub_0024EF70(void); /* -> "undefined" */
 #define GFX_STATE_VA VA(0x00094ED4)
 #define GFX_STEP_VA  VA(0x00094ED5)
 #define GFX_SAVE_VA  VA(0x00094ED6)
-
-/* Task 1: one fixed row, to prove that the menus reach us. */
-static const char *const s_choices[] = { "1080P", "1440P", "2160P" };
-enum { CHOICES = sizeof s_choices / sizeof s_choices[0] };
-static int s_choice;
 
 /* A copy of `s` on the guest stack; the caller restores g_esp. The game copies names and texts. */
 static uint32_t push_str(const char *s)
@@ -84,11 +80,12 @@ static void return_undefined(void)
 
 static void menu_GfxState(void)
 {
-    int page = menu_arg(0);
+    int page = menu_arg(0), n, i;
+    int waiting = gfx_waiting();       /* before the rows: an answer in between is read next time */
+    GfxRow rows[7];
     uint32_t obj;
 
-    log_msg(LOG_DEBUG, "MENU", "GfxState(%d)", page);
-    if (page != 0) {
+    if (!(n = gfx_rows(page, rows))) {
         log_msg(LOG_WARN, "MENU", "GfxState: no page %d", page);
         return_undefined();
         return;
@@ -97,9 +94,13 @@ static void menu_GfxState(void)
     GUEST_CALL(sub_00251764);
     g_esp += 4;
     obj = g_eax;
-    set_number(obj, "n", 1);
-    set_text(obj, "t0", s_choices[s_choice]);
-    set_number(obj, "d0", 0);
+    set_number(obj, "n", n);
+    set_number(obj, "w", waiting);
+    for (i = 0; i < n; i++) {
+        char t[] = { 't', (char)('0' + i), 0 }, d[] = { 'd', (char)('0' + i), 0 };
+        set_text(obj, t, rows[i].text);
+        set_number(obj, d, rows[i].disabled);
+    }
     g_eax = obj;
     g_esp += 4;
 }
@@ -107,22 +108,16 @@ static void menu_GfxState(void)
 static void menu_GfxStep(void)
 {
     int page = menu_arg(0), row = menu_arg(1), how = menu_arg(2);
+    int changed = gfx_step(page, row, how);
 
-    log_msg(LOG_DEBUG, "MENU", "GfxStep(%d, %d, %d)", page, row, how);
-    if (page != 0 || row != 0 || how < 0 || how > 2)
-        log_msg(LOG_WARN, "MENU", "GfxStep: bad arguments (%d, %d, %d)", page, row, how);
-    else if (how == 2)
-        s_choice = (s_choice + 1) % CHOICES;
-    else if (how == 1 && s_choice < CHOICES - 1)
-        s_choice++;
-    else if (how == 0 && s_choice > 0)
-        s_choice--;
+    log_msg(LOG_DEBUG, "MENU", "GfxStep(%d, %d, %d): %s", page, row, how, changed ? "changed" : "no change");
     return_undefined();
 }
 
 static void menu_GfxSave(void)
 {
     log_msg(LOG_DEBUG, "MENU", "GfxSave()");
+    gfx_save();
     return_undefined();
 }
 

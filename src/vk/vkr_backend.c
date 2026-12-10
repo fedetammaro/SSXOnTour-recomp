@@ -2163,6 +2163,9 @@ void live_set_hud_edges(int on)
     pthread_mutex_unlock(&s_live_lock);
 }
 
+int live_msaa_ok(int samples) { return s_vk ? vkr_msaa_ok(s_vk, samples) : samples == 1; }
+float live_max_aniso(void) { return s_vk ? vkr_max_aniso(s_vk) : 1.0f; }
+
 /* At a flip, between two frames. */
 static void live_flip(void)
 {
