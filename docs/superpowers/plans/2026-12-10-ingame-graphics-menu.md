@@ -405,13 +405,19 @@ Not checked: how Left and Right sound (they use the game's own menu sound call, 
 **Files:**
 - Modify: `tools/portable/make_bundle.sh:37`, `docs/MODS.md`, `README.md`
 
-- [ ] **Step 1:** In `make_bundle.sh`, make the mod after the shop preview. When `mods/graphics-menu` was not there before, add `graphics-menu` to `load-order.txt`.
-- [ ] **Step 2:** Check it on throwaway folders: a new folder has it on; an older folder gets it on and keeps its other lines; after the player turns it off, making the bundle again leaves it off.
-- [ ] **Step 3:** Document in `docs/MODS.md` how to make it by hand and how it works, and in `README.md` one line plus a screenshot of the Graphics page.
-- [ ] **Step 4:** Full headless check. Change every row, leave, quit, start again through the launcher. Expected: the values are there in the page, the ini and the picture. Then use all five original Options entries, including Reset Changes and Load Options. Expected: as before, and the graphics settings are unchanged by them.
-- [ ] **Step 5:** Run ctest for the port, and the toolkit's own tests. Expected: all pass.
+- [x] **Step 1:** In `make_bundle.sh`, make the mod after the shop preview. When `mods/graphics-menu` was not there before, add `graphics-menu` to `load-order.txt`.
+- [x] **Step 2:** Check it on throwaway folders: a new folder has it on; an older folder gets it on and keeps its other lines; after the player turns it off, making the bundle again leaves it off.
+- [x] **Step 3:** Document in `docs/MODS.md` how to make it by hand and how it works, and in `README.md` one line plus a screenshot of the Graphics page.
+- [x] **Step 4:** Full headless check. Change every row, leave, quit, start again through the launcher. Expected: the values are there in the page, the ini and the picture. Then use all five original Options entries, including Reset Changes and Load Options. Expected: as before, and the graphics settings are unchanged by them.
+- [x] **Step 5:** Run ctest for the port, and the toolkit's own tests. Expected: all pass.
 - [ ] **Step 6:** Commit, push, and open the pull request with `gh pr create -R fedetammaro/SSXOnTour-recomp`. It has: the work done, the main files, a functional improvement as the expected outcome, before and after screenshots (Options, Graphics, Effects), and what was not checked (Windows, web, Steam Deck).
 - [ ] **Step 7:** Ask the user to try it on the Steam Deck in Game Mode. Do not merge.
+
+**Result (2026-12-10): steps 1 to 5 done.** The bundle was made into throwaway folders (new, older, turned off) and
+started with its own `Play SSX On Tour.sh`. Eleven values changed in the pages were all back in the pages, the ini and
+the picture after a new start. Game Settings, Audio Settings, Controller, Reset Changes and Load Options work as with
+the mod off, and leave the graphics settings alone. The port's 11 tests pass; 20 toolkit tests pass and 10 do not
+build on Linux, the same as before the fullscreen calls.
 
 ---
 

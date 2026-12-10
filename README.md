@@ -21,6 +21,8 @@ copy (the translated code, the program, texture packs) stays on your machine; pl
 - Up to 4 controllers (any controller SDL knows), or the keyboard. Saving and loading work as on the Xbox.
 - Fullscreen, including Steam Deck's Game Mode.
 - A settings window (the launcher) for all of the above.
+- **Graphics menu in the game** (optional): change the resolution, aspect ratio, anti-aliasing, texture filter and
+  effects from the game's own Options menu, without a restart.
 
 ![The rider up close: blocky at 480p, smooth at 1080p, and with ink outlines](docs/screenshots/zoom-rider.jpg)
 
@@ -35,6 +37,10 @@ copy (the translated code, the program, texture packs) stays on your machine; pl
 ### Upscaled textures
 
 ![The title logo with the original textures and with the upscaled textures mod, both at 1080p](docs/screenshots/compare-textures.jpg)
+
+### The graphics menu
+
+![The Graphics and Effects pages in the game's Options menu](docs/screenshots/graphics-menu.jpg)
 
 ### The launcher
 
@@ -132,6 +138,16 @@ Nothing is bought or equipped, and B puts your old look back. Make it from your 
 
 ```bash
 python3 tools/shop_preview_mod.py game mods
+```
+
+### Graphics menu
+
+Adds GRAPHICS to the game's Options menu: a page with the launcher's graphics settings, and a second one for CRT and
+Ink & Color. A change shows at once and is saved for the launcher too. Make it from your own game files, then turn on
+"Graphics settings in the Options menu":
+
+```bash
+python3 tools/graphics_menu_mod.py game mods
 ```
 
 ## Play on another computer
