@@ -688,6 +688,25 @@ void vkr_set_aspect(VkrContext *c, float aspect)
     }
 }
 
+/* No live settings here: the resolution is the one the page started with, and
+ * the rest (MSAA, anisotropy, CRT, Ink) is not in this renderer. */
+void vkr_get_settings(const VkrContext *c, VkrSettings *out)
+{
+    memset(out, 0, sizeof *out);
+    out->scale = c->scale;
+    out->msaa = 1;
+    out->aniso = 1.0f;
+}
+
+int vkr_apply(VkrContext *c, const VkrSettings *want)
+{
+    (void)c; (void)want;
+    return 0;
+}
+
+int vkr_msaa_ok(const VkrContext *c, int samples) { (void)c; return samples == 1; }
+float vkr_max_aniso(const VkrContext *c) { (void)c; return 1.0f; }
+
 uint32_t vkr_width(const VkrContext *c) { return c->w; }
 uint32_t vkr_height(const VkrContext *c) { return c->h; }
 

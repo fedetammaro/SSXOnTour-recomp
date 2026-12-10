@@ -242,11 +242,26 @@ What each change needs:
 | `crt`, `ink` | `make_crt` / `make_scene` the first time, then `vkr_set_target`. Ink must not switch off a scene pass that motion blur uses |
 | `ink_p` | Nothing: sent every frame |
 
-- [ ] **Step 1: Write the failing test.** It draws the self-test's triangles. For each of scale 1 -> 2.25, MSAA 1 -> 4 -> 1, anisotropy 1 -> 16, CRT on/off and Ink on/off: change it live and compare the pixels with a context created at that setting through the environment. Expected: identical bytes (CRT with `noise=0,flicker=0`). Then switch between scale 1 and 2.25, and MSAA 1 and 4, 50 times: the device memory counted at allocation and free returns to its starting value. Last, `scale = 1000` returns 0, `vkr_get_settings` gives the old values, and drawing still works. Exit code 77 (skipped) without a Vulkan device.
-- [ ] **Step 2:** Run it. Expected: FAIL to link.
-- [ ] **Step 3:** Implement. Check sizes against `maxImageDimension2D` before freeing anything. On a later failure put the old values back and call `vkr_set_target` again. In `wgr.c`, `vkr_apply` returns 0.
-- [ ] **Step 4:** Run it plainly and with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Expected: pass, no validation message. If the layer is not installed, ask the user to install it, and say so in the PR if it never ran.
-- [ ] **Step 5:** Commit: `Renderer: change resolution, MSAA, filtering, CRT and Ink while running`
+- [x] **Step 1: Write the failing test.** It draws the self-test's triangles. For each of scale 1 -> 2.25, MSAA 1 -> 4 -> 1, anisotropy 1 -> 16, CRT on/off and Ink on/off: change it live and compare the pixels with a context created at that setting through the environment. Expected: identical bytes (CRT with `noise=0,flicker=0`). Then switch between scale 1 and 2.25, and MSAA 1 and 4, 50 times: the device memory counted at allocation and free returns to its starting value. Last, `scale = 1000` returns 0, `vkr_get_settings` gives the old values, and drawing still works. Exit code 77 (skipped) without a Vulkan device.
+- [x] **Step 2:** Run it. Expected: FAIL to link.
+- [x] **Step 3:** Implement. Check sizes against `maxImageDimension2D` before freeing anything. On a later failure put the old values back and call `vkr_set_target` again. In `wgr.c`, `vkr_apply` returns 0.
+- [x] **Step 4:** Run it plainly and with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Expected: pass, no validation message. If the layer is not installed, ask the user to install it, and say so in the PR if it never ran.
+- [x] **Step 5:** Commit: `Renderer: change resolution, MSAA, filtering, CRT and Ink while running`
+
+**Result (2026-12-10): done.** The pixels match a fresh start for every change, 50 switches return all device memory, and
+a change that runs out of memory at any of its allocations goes back to the old settings. Eight deliberate breakages of
+`vkr.c` each make the test fail. `wgr.c` was only checked for syntax, with stand-ins for Emscripten's headers.
+
+The validation layer is not silent: the renderer already gave three kinds of message before this task, also at a plain
+start, and they are left for a separate change. This task adds none.
+- `VkShaderModuleCreateInfo-pCode-08740`: the shaders use demote-to-helper, which is not enabled on the device
+- `vkCmdCopyBufferToImage-srcBuffer-00174`: the upload buffer lacks the transfer-source usage
+- `VkImageViewCreateInfo-image-04441`: views (never used) of the transfer-only images `down` and `resolved`
+
+For Task 5: call `vkr_apply` at the flip, on the drawing thread, holding no frame slot. After a 0, look at `vkr_width`:
+0 means the old settings failed too, so set `s_w = s_h = 0` to have the target rebuilt at the next draw.
+For Task 6: `ink_p` is 0..1, not percent. An unsupported MSAA count is refused (ask `vkr_msaa_ok` first), too much
+anisotropy is lowered to the limit. CRT shows nothing at the guest's own resolution (480, 4:3), though it reads as on.
 
 ---
 

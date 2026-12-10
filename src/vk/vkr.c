@@ -113,6 +113,7 @@ struct VkrContext {
     VkShaderModule vs, fs, fs_wdepth, vs_vsh;  /* fs_wdepth: W-buffered draws */
     VkShaderModule fs_tags[2];                 /* fs, fs_wdepth with rider tags (TAGS) */
     int dual_src;                              /* dualSrcBlend enabled */
+    int tags_ok;                               /* ... and RECOMP_MBLUR_TAGS does not say no */
     int tags;                                  /* rider tags on: main-target draws write theirs to alpha */
 
     /* Pipelines by key: blend/topology/... (8 words) + the fragment
@@ -142,6 +143,7 @@ struct VkrContext {
     uint64_t tex_bytes;
     int bc7;                        /* BC7 sampling: -1 not asked yet */
     float aniso;                    /* RECOMP_ANISO: max anisotropy, 0 = off */
+    float max_aniso;                /* the GPU's limit, 1 = not supported */
     int tex_mips;                   /* RECOMP_TEX_MIPS: -1 not read yet */
     /* Lookup by key: open addressing over indices into texs (-1 empty),
      * a power of two at least twice ntexs. The linear search it replaces
@@ -156,6 +158,8 @@ struct VkrContext {
      * scale; positions, the guest's copy and the clip rectangle stay in guest
      * pixels (w x h). */
     float scale, scale_x;           /* scale_x = scale x 4/3 in widescreen */
+    float aspect;                   /* as given to vkr_set_aspect */
+    uint32_t max_dim;               /* the largest image side the GPU takes */
     float squeeze2d;                /* widescreen: 2D (w == 1) narrowed to 4:3 */
     float squeeze_all;              /* 1: pillarbox -- every vertex narrowed to 4:3 */
     uint32_t gsc[4];                /* the clip rectangle in guest pixels */
@@ -177,6 +181,7 @@ struct VkrContext {
      * resolved into `resolved` at the flip, and everything that reads the
      * frame (window, guest copy, CRT) reads that. */
     VkSampleCountFlagBits samples;
+    VkSampleCountFlags samples_ok;  /* what the GPU offers */
     /* Offscreen GPU targets (vkr_offscreen_use): the guest surface's address
      * as key; while one is current, the target fields above are its own and
      * the main target's are kept in `main`. */
@@ -538,7 +543,7 @@ static void crt_config(VkrContext *c)
     c->crt = e && *e && *e != '0';
     memcpy(c->crt_p, def, sizeof def);
     e = getenv("RECOMP_CRT_PARAMS");
-    if (!c->crt || !e)
+    if (!e)
         return;
     snprintf(buf, sizeof buf, "%s", e);
     for (tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
@@ -549,6 +554,19 @@ static void crt_config(VkrContext *c)
             if (!strcmp(tok, crt_names[i]))
                 c->crt_p[i] = (float)atof(eq + 1);
     }
+}
+
+/* What make_crt made, also when it stopped halfway. */
+static void free_crt(VkrContext *c)
+{
+    vkDestroyPipeline(c->dev, c->crt_pipe, NULL);
+    vkDestroySampler(c->dev, c->crt_samp, NULL);
+    vkDestroyPipelineLayout(c->dev, c->crt_layout, NULL);
+    vkDestroyDescriptorSetLayout(c->dev, c->crt_dsl, NULL);
+    vkDestroyShaderModule(c->dev, c->crt_vs, NULL);
+    vkDestroyShaderModule(c->dev, c->crt_fs, NULL);
+    c->crt_pipe = VK_NULL_HANDLE; c->crt_samp = VK_NULL_HANDLE; c->crt_layout = VK_NULL_HANDLE;
+    c->crt_dsl = VK_NULL_HANDLE; c->crt_vs = c->crt_fs = VK_NULL_HANDLE;
 }
 
 static int make_crt(VkrContext *c)
@@ -657,6 +675,19 @@ static void scene_config(VkrContext *c)
         }
     }
     c->scene = c->sc_p[0] > 0.0f || c->ink_p[3] > 0.0f;
+}
+
+/* What make_scene made, also when it stopped halfway. */
+static void free_scene(VkrContext *c)
+{
+    vkDestroyPipeline(c->dev, c->sc_pipe, NULL);
+    vkDestroyPipelineLayout(c->dev, c->sc_layout, NULL);
+    vkDestroyDescriptorSetLayout(c->dev, c->sc_dsl, NULL);
+    vkDestroySampler(c->dev, c->sc_near, NULL);
+    vkDestroySampler(c->dev, c->sc_lin, NULL);
+    vkDestroyShaderModule(c->dev, c->sc_fs, NULL);
+    c->sc_pipe = VK_NULL_HANDLE; c->sc_layout = VK_NULL_HANDLE; c->sc_dsl = VK_NULL_HANDLE;
+    c->sc_near = c->sc_lin = VK_NULL_HANDLE; c->sc_fs = VK_NULL_HANDLE;
 }
 
 /* scene.frag as a fullscreen triangle (crt.vert) into the colour target. */
@@ -907,6 +938,36 @@ static void *pipe_worker(void *arg)
     return NULL;
 }
 
+/* Every pipeline, and the thread that compiles them (the next miss starts it
+ * again). Nothing may be in flight. */
+static void free_pipes(VkrContext *c)
+{
+    if (c->pj_started) {
+        pthread_mutex_lock(&c->pj_lock);
+        c->pj_quit = 1;
+        pthread_cond_broadcast(&c->pj_cond);
+        while (!c->pj_done)
+            pthread_cond_wait(&c->pj_cond, &c->pj_lock);
+        pthread_mutex_unlock(&c->pj_lock);
+    }
+    for (int i = 0; i < c->npipes; i++) {
+        struct PipeEntry *e = c->pipes[i];
+        vkDestroyPipeline(c->dev, e->pipe ? e->pipe : e->built, NULL);   /* built: not picked up yet */
+        free(e);
+    }
+    free(c->pipes);
+    c->pipes = NULL; c->npipes = c->cappipes = 0;
+    memset(c->pipe_index, 0, sizeof c->pipe_index);
+    c->pj_head = c->pj_tail = NULL;
+    c->pj_started = c->pj_quit = c->pj_done = 0;
+}
+
+static void free_samplers(VkrContext *c)
+{
+    while (c->nsamplers > 0)
+        vkDestroySampler(c->dev, c->samplers[--c->nsamplers].s, NULL);
+}
+
 /* The entry for a key, made (and its pipeline created or queued) on a miss. */
 static struct PipeEntry *pipe_entry(VkrContext *c, const uint32_t *key)
 {
@@ -1137,11 +1198,11 @@ VkrContext *vkr_create(void)
              * grazing angles, where plain filtering blurs a few metres ahead. */
             const char *e = getenv("RECOMP_ANISO");
             float want = e && *e ? (float)atof(e) : 16.0f;
-            if (pf.samplerAnisotropy && want > 1.0f) {
-                en.samplerAnisotropy = VK_TRUE;
-                c->aniso = want < pp.limits.maxSamplerAnisotropy ? want
-                                                                 : pp.limits.maxSamplerAnisotropy;
-            }
+            en.samplerAnisotropy = pf.samplerAnisotropy;
+            c->max_aniso = pf.samplerAnisotropy ? pp.limits.maxSamplerAnisotropy : 1.0f;
+            if (want > 1.0f)
+                c->aniso = want < c->max_aniso ? want : c->max_aniso;
+            c->max_dim = pp.limits.maxImageDimension2D;
             fprintf(stderr, "[VKR] anisotropic filtering %s (%.0fx)\n",
                     c->aniso > 1.0f ? "on" : "off", c->aniso > 1.0f ? c->aniso : 1.0f);
         }
@@ -1240,13 +1301,12 @@ VkrContext *vkr_create(void)
         VkPhysicalDeviceProperties pp;
         const char *e = getenv("RECOMP_MSAA");
         int want = e && *e ? atoi(e) : 4;
-        VkSampleCountFlags ok;
         vkGetPhysicalDeviceProperties(c->phys, &pp);
-        ok = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts
+        c->samples_ok = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts
            & (c->has_stencil ? pp.limits.framebufferStencilSampleCounts : ~0u);
         c->samples = VK_SAMPLE_COUNT_1_BIT;
         for (int n = 8; n > 1; n >>= 1)
-            if (want >= n && (ok & (VkSampleCountFlags)n)) {
+            if (want >= n && vkr_msaa_ok(c, n)) {
                 c->samples = (VkSampleCountFlagBits)n;
                 break;
             }
@@ -1267,7 +1327,8 @@ VkrContext *vkr_create(void)
      * RECOMP_MBLUR_TAGS=0 off (then only the near distance does) */
     {
         const char *e = getenv("RECOMP_MBLUR_TAGS");
-        c->tags = c->scene && c->dual_src && !(e && *e == '0');
+        c->tags_ok = c->dual_src && !(e && *e == '0');
+        c->tags = c->scene && c->tags_ok;
         if (c->scene)
             fprintf(stderr, "[VKR] rider tags %s\n", c->tags ? "on" : c->dual_src ? "off" : "off (no dualSrcBlend)");
     }
@@ -1278,56 +1339,41 @@ fail:
     return NULL;
 }
 
+static void free_image(VkrContext *c, VkImage *img, VkDeviceMemory *mem, VkImageView *view)
+{
+    vkDestroyImageView(c->dev, *view, NULL);
+    vkDestroyImage(c->dev, *img, NULL);
+    vkFreeMemory(c->dev, *mem, NULL);
+    *view = VK_NULL_HANDLE; *img = VK_NULL_HANDLE; *mem = VK_NULL_HANDLE;
+}
+
+static void free_readback(VkrContext *c, VkBuffer *b, VkDeviceMemory *m, uint8_t **map)
+{
+    vkDestroyBuffer(c->dev, *b, NULL);
+    vkFreeMemory(c->dev, *m, NULL);
+    *b = VK_NULL_HANDLE; *m = VK_NULL_HANDLE; *map = NULL;
+}
+
+/* Also for a target that make_target could not finish. */
 static void free_target(VkrContext *c)
 {
     int f;
     if (!c->color) return;
     wait_all_free(c);
     vkDeviceWaitIdle(c->dev);
-    vkDestroyImageView(c->dev, c->color_view, NULL);
-    vkDestroyImageView(c->dev, c->depth_view, NULL);
     vkDestroyImageView(c->dev, c->depth_sview, NULL);
-    vkDestroyImage(c->dev, c->color, NULL);
-    vkDestroyImage(c->dev, c->depth, NULL);
-    vkFreeMemory(c->dev, c->color_mem, NULL);
-    vkFreeMemory(c->dev, c->depth_mem, NULL);
+    c->depth_sview = VK_NULL_HANDLE;
+    free_image(c, &c->color, &c->color_mem, &c->color_view);
+    free_image(c, &c->depth, &c->depth_mem, &c->depth_view);
+    free_image(c, &c->down, &c->down_mem, &c->down_view);
+    free_image(c, &c->crt_in, &c->crt_in_mem, &c->crt_in_view);
+    free_image(c, &c->crt_out, &c->crt_out_mem, &c->crt_out_view);
+    free_image(c, &c->resolved, &c->resolved_mem, &c->resolved_view);
+    free_image(c, &c->sc_in, &c->sc_in_mem, &c->sc_in_view);
     for (f = 0; f < VKR_FRAMES; f++) {
-        vkDestroyBuffer(c->dev, c->fr[f].rb, NULL);
-        vkFreeMemory(c->dev, c->fr[f].rb_mem, NULL);
-        if (c->fr[f].rbh) {
-            vkDestroyBuffer(c->dev, c->fr[f].rbh, NULL);
-            vkFreeMemory(c->dev, c->fr[f].rbh_mem, NULL);
-            c->fr[f].rbh = VK_NULL_HANDLE;
-        }
+        free_readback(c, &c->fr[f].rb, &c->fr[f].rb_mem, &c->fr[f].rb_map);
+        free_readback(c, &c->fr[f].rbh, &c->fr[f].rbh_mem, &c->fr[f].rbh_map);
     }
-    if (c->down) {
-        vkDestroyImageView(c->dev, c->down_view, NULL);
-        vkDestroyImage(c->dev, c->down, NULL);
-        vkFreeMemory(c->dev, c->down_mem, NULL);
-        c->down = VK_NULL_HANDLE;
-    }
-    if (c->crt_in) {
-        vkDestroyImageView(c->dev, c->crt_in_view, NULL);
-        vkDestroyImage(c->dev, c->crt_in, NULL);
-        vkFreeMemory(c->dev, c->crt_in_mem, NULL);
-        vkDestroyImageView(c->dev, c->crt_out_view, NULL);
-        vkDestroyImage(c->dev, c->crt_out, NULL);
-        vkFreeMemory(c->dev, c->crt_out_mem, NULL);
-        c->crt_in = c->crt_out = VK_NULL_HANDLE;
-    }
-    if (c->resolved) {
-        vkDestroyImageView(c->dev, c->resolved_view, NULL);
-        vkDestroyImage(c->dev, c->resolved, NULL);
-        vkFreeMemory(c->dev, c->resolved_mem, NULL);
-        c->resolved = VK_NULL_HANDLE;
-    }
-    if (c->sc_in) {
-        vkDestroyImageView(c->dev, c->sc_in_view, NULL);
-        vkDestroyImage(c->dev, c->sc_in, NULL);
-        vkFreeMemory(c->dev, c->sc_in_mem, NULL);
-        c->sc_in = VK_NULL_HANDLE;
-    }
-    c->color = c->depth = VK_NULL_HANDLE;
 }
 
 uint32_t vkr_tex_generation(VkrContext *c)
@@ -1410,48 +1456,33 @@ static void tex_evict_old(VkrContext *c, uint32_t age)
     tex_rehash(c);
 }
 
+static void end_pass(VkrContext *c);
+void vkr_offscreen_done(VkrContext *c);
+
 void vkr_destroy(VkrContext *c)
 {
     if (!c) return;
+    vkr_offscreen_done(c);
     free_target(c);
     vkDeviceWaitIdle(c->dev);
     tex_free_all(c);
-    if (c->pj_started) {
-        pthread_mutex_lock(&c->pj_lock);
-        c->pj_quit = 1;
-        pthread_cond_broadcast(&c->pj_cond);
-        while (!c->pj_done)
-            pthread_cond_wait(&c->pj_cond, &c->pj_lock);
-        pthread_mutex_unlock(&c->pj_lock);
-    }
-    for (int i = 0; i < c->npipes; i++) {
-        if (c->pipes[i]->pipe)
-            vkDestroyPipeline(c->dev, c->pipes[i]->pipe, NULL);
-        free(c->pipes[i]);
-    }
-    free(c->pipes);
-    for (int i = 0; i < c->nsamplers; i++)
-        vkDestroySampler(c->dev, c->samplers[i].s, NULL);
+    free_pipes(c);
+    free_samplers(c);
     vkDestroyShaderModule(c->dev, c->vs, NULL);
     vkDestroyShaderModule(c->dev, c->fs, NULL);
     vkDestroyShaderModule(c->dev, c->fs_wdepth, NULL);
     vkDestroyShaderModule(c->dev, c->vs_vsh, NULL);
     vkDestroyPipelineLayout(c->dev, c->layout, NULL);
     vkDestroyDescriptorSetLayout(c->dev, c->dsl, NULL);
-    if (c->crt_pipe) vkDestroyPipeline(c->dev, c->crt_pipe, NULL);
-    if (c->crt_samp) vkDestroySampler(c->dev, c->crt_samp, NULL);
-    if (c->crt_layout) vkDestroyPipelineLayout(c->dev, c->crt_layout, NULL);
-    if (c->crt_dsl) vkDestroyDescriptorSetLayout(c->dev, c->crt_dsl, NULL);
-    if (c->crt_vs) vkDestroyShaderModule(c->dev, c->crt_vs, NULL);
-    if (c->crt_fs) vkDestroyShaderModule(c->dev, c->crt_fs, NULL);
+    free_crt(c);
+    free_scene(c);
     for (int i = 0; i < 2; i++)
         if (c->fs_tags[i]) vkDestroyShaderModule(c->dev, c->fs_tags[i], NULL);
-    if (c->sc_pipe) vkDestroyPipeline(c->dev, c->sc_pipe, NULL);
-    if (c->sc_layout) vkDestroyPipelineLayout(c->dev, c->sc_layout, NULL);
-    if (c->sc_dsl) vkDestroyDescriptorSetLayout(c->dev, c->sc_dsl, NULL);
-    if (c->sc_near) vkDestroySampler(c->dev, c->sc_near, NULL);
-    if (c->sc_lin) vkDestroySampler(c->dev, c->sc_lin, NULL);
-    if (c->sc_fs) vkDestroyShaderModule(c->dev, c->sc_fs, NULL);
+    for (int i = 0; i < c->noff; i++) {
+        free_image(c, &c->off[i].color, &c->off[i].color_mem, &c->off[i].color_view);
+        free_image(c, &c->off[i].depth, &c->off[i].depth_mem, &c->off[i].depth_view);
+        free(c->off[i].tex);
+    }
     for (int i = 0; i < VKR_FRAMES; i++) {
         vkDestroyBuffer(c->dev, c->fr[i].buf, NULL);
         vkFreeMemory(c->dev, c->fr[i].buf_mem, NULL);
@@ -1462,8 +1493,6 @@ void vkr_destroy(VkrContext *c)
     vkDestroyInstance(c->inst, NULL);
     free(c);
 }
-
-static void end_pass(VkrContext *c);
 
 /* Submit what has been recorded and wait for it. Texture uploads are in
  * there: dropping the commands left those textures without content, and
@@ -1493,16 +1522,10 @@ static int buf_room(VkrContext *c, size_t bytes)
     return bytes + 256 <= VKR_BUF_BYTES && flush_wait(c) && !c->buf_used;
 }
 
-void vkr_offscreen_done(VkrContext *c);
-
-int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
+static int make_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
 {
     void *map;
     int f;
-    vkr_offscreen_done(c);
-    if (c->color && !flush_wait(c))
-        return 0;
-    free_target(c);
     c->w = w; c->h = h; c->zmax = zmax;
     c->sw = (uint32_t)((float)w * c->scale_x + 0.5f);
     c->sh = (uint32_t)((float)h * c->scale + 0.5f);
@@ -1579,6 +1602,117 @@ int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
                 c->scale_x, c->scale, w, h, c->squeeze2d != 1.0f ? ", widescreen" : "");
     c->recording = c->in_pass = c->color_valid = 0;
     return 1;
+}
+
+int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
+{
+    vkr_offscreen_done(c);
+    if (c->color && !flush_wait(c))
+        return 0;
+    free_target(c);
+    if (make_target(c, w, h, zmax))
+        return 1;
+    free_target(c);
+    c->w = c->h = 0;
+    return 0;
+}
+
+/* ---- settings changed while running ------------------------------------- */
+
+int vkr_msaa_ok(const VkrContext *c, int samples)
+{
+    return samples == 1
+        || ((samples == 2 || samples == 4 || samples == 8) && (c->samples_ok & (VkSampleCountFlags)samples));
+}
+
+float vkr_max_aniso(const VkrContext *c)
+{
+    return c->max_aniso;
+}
+
+void vkr_get_settings(const VkrContext *c, VkrSettings *out)
+{
+    int off = c->cur_off >= 0;          /* an offscreen target's scale and samples are its own */
+    out->scale = off ? c->main.scale : c->scale;
+    out->msaa = (int)(off ? c->main.samples : c->samples);
+    out->aniso = c->aniso > 1.0f ? c->aniso : 1.0f;
+    out->crt = c->crt;
+    out->ink = c->ink_p[3] > 0.0f;
+    memcpy(out->ink_p, c->ink_p, sizeof out->ink_p);
+}
+
+/* Sets what differs. 0 = stopped halfway: call it again with the old settings.
+ * The main target is current and nothing is in flight. */
+static int change_settings(VkrContext *c, const VkrSettings *s, uint32_t w, uint32_t h)
+{
+    int scene = c->sc_p[0] > 0.0f || s->ink;    /* motion blur needs the pass without Ink too */
+    int retarget = !c->color || scene != c->scene || s->crt != c->crt;
+    float aniso = s->aniso > 1.0f ? s->aniso : 0.0f;
+
+    memcpy(c->ink_p, s->ink_p, sizeof s->ink_p);
+    c->ink_p[3] = s->ink ? 1.0f : 0.0f;
+    if (aniso != c->aniso) {
+        free_samplers(c);
+        c->aniso = aniso;
+    }
+    if (s->scale != c->scale) {
+        free_pipes(c);                  /* the line width is fixed in them */
+        c->scale = s->scale;
+        vkr_set_aspect(c, c->aspect);
+        retarget = 1;
+    }
+    if (s->msaa != (int)c->samples) {
+        free_scene(c);                  /* its shader reads that many samples */
+        c->samples = (VkSampleCountFlagBits)s->msaa;
+        retarget = 1;
+    }
+    c->crt = s->crt;
+    c->scene = scene;
+    c->tags = scene && c->tags_ok;
+    if (c->crt && !c->crt_pipe) {
+        free_crt(c);
+        if (!make_crt(c))
+            return 0;
+    }
+    if (c->scene && !c->sc_pipe) {
+        free_scene(c);
+        if (!make_scene(c))
+            return 0;
+    }
+    return !retarget || vkr_set_target(c, w, h, c->zmax);
+}
+
+int vkr_apply(VkrContext *c, const VkrSettings *want)
+{
+    VkrSettings s = *want, old;
+    uint32_t w, h;
+    float wide;
+
+    vkr_offscreen_done(c);
+    if (!c->color)
+        return 0;
+    vkr_get_settings(c, &old);
+    s.crt = s.crt != 0; s.ink = s.ink != 0;
+    if (s.aniso > c->max_aniso)
+        s.aniso = c->max_aniso;
+    w = c->w; h = c->h;
+    wide = c->scale_x / c->scale;
+    if (!(s.scale > 0.0f) || (float)w * s.scale * wide > (float)c->max_dim
+        || (float)h * s.scale > (float)c->max_dim || !vkr_msaa_ok(c, s.msaa)) {
+        log_msg(LOG_WARN, "VKR", "settings refused: scale %.2f, MSAA %d (the GPU's limit: %u pixels a side)",
+                s.scale, s.msaa, c->max_dim);
+        return 0;
+    }
+    if (!flush_wait(c))
+        return 0;
+    wait_all_free(c);
+    vkDeviceWaitIdle(c->dev);
+    if (change_settings(c, &s, w, h))
+        return 1;
+    log_msg(LOG_WARN, "VKR", "settings not applied: going back to the old ones");
+    if (!change_settings(c, &old, w, h))
+        log_msg(LOG_ERROR, "VKR", "the old settings failed too: no render target");
+    return 0;
 }
 
 /* RECOMP_VKR_GPUPROF: a timestamp once everything recorded so far has run;
@@ -1665,6 +1799,7 @@ static int begin_cmd(VkrContext *c)
 {
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     if (c->recording) return 1;
+    if (!c->color) return 0;            /* the last vkr_set_target failed */
     /* The frame's previous use must be rendered and read back. */
     pthread_mutex_lock(&c->lock);
     while (c->fr[c->cur].busy)
@@ -2464,6 +2599,7 @@ void vkr_set_pillarbox(VkrContext *c, int on)
  * effect at the next vkr_set_target. */
 void vkr_set_aspect(VkrContext *c, float aspect)
 {
+    c->aspect = aspect;
     c->scale_x = c->scale;
     c->squeeze2d = 1.0f;
     if (aspect > 4.0f / 3.0f + 0.01f) {

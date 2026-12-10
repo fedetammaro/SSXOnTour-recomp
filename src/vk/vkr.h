@@ -128,6 +128,17 @@ void vkr_set_pillarbox(VkrContext *c, int on);
 /* Target shape, width / height (> 4:3 = widescreen); applies at the next
  * vkr_set_target. */
 void vkr_set_aspect(VkrContext *c, float aspect);
+/* What can change while running. ink_p: colour, sharpen, lines, 0..1. */
+typedef struct { float scale; int msaa; float aniso; int crt, ink; float ink_p[3]; } VkrSettings;
+/* What is really in use (the GPU may offer less than was asked at the start). */
+void vkr_get_settings(const VkrContext *c, VkrSettings *out);
+/* Change them between two frames, on the drawing thread, once there is a
+ * target; waits for frames in flight, so not while holding a slot. 1 = applied;
+ * 0 = failed, and the old ones are back. If even those failed vkr_width is 0:
+ * nothing draws until a vkr_set_target works. */
+int vkr_apply(VkrContext *c, const VkrSettings *want);
+int vkr_msaa_ok(const VkrContext *c, int samples);
+float vkr_max_aniso(const VkrContext *c);       /* 1 = not supported */
 uint32_t vkr_width(const VkrContext *c);
 uint32_t vkr_height(const VkrContext *c);
 
