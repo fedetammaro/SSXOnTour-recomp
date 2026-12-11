@@ -84,4 +84,9 @@ if(UNIX)
     enable_testing()
     add_test(NAME vkr_settings_test COMMAND vkr_settings_test)
     set_tests_properties(vkr_settings_test PROPERTIES SKIP_RETURN_CODE 77)
+    # Same run under the Khronos validation layer: any validation message fails it.
+    add_test(NAME vkr_settings_validation COMMAND vkr_settings_test)
+    set_tests_properties(vkr_settings_validation PROPERTIES SKIP_RETURN_CODE 77
+        ENVIRONMENT "VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation"
+        FAIL_REGULAR_EXPRESSION "VUID-")
 endif()
