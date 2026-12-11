@@ -1,0 +1,259 @@
+# Setup AppImage and README refresh Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** A small setup AppImage that builds SSX On Tour from the player's own disc files inside podman (sniper SDK) and
+installs the one-folder game, plus a README rewritten around it and the desktop script.
+
+**Architecture:** One shell driver, `tools/release/setup_in_container.sh`, chains what exists today (toolkit setup,
+regen, `tools/portable/build_portable.sh`, `collect_libs.sh`, `make_bundle.sh`) in a work folder and prints progress
+lines. The launcher gets a setup page that runs the driver and shows those lines. `build_appimage.sh` packs the
+launcher, this repo, the patched toolkit and the shaders' SPIR-V into an AppImage, never anything from the game.
+
+**Tech Stack:** bash, Python 3 (standard library), C with SDL2/SDL2_ttf (launcher), podman + Steam Runtime sniper
+SDK, mksquashfs + AppImage type-2 runtime, CMake/ctest.
+
+**Spec:** `docs/superpowers/specs/2026-12-11-release-appimage-design.md`
+
+## Global Constraints
+
+- No release asset, CI artifact or commit may hold `src/recomp/gen/`, `game/`, `decomp/`, any `.xbe`, or a mod made
+  from game files.
+- The setup never uses root, never installs packages, writes only under `$HOME` (work folder `~/.cache/ssxot-setup/`,
+  install folder default `~/Games/SSX On Tour`).
+- Linux x86-64; the built game and the AppImage's launcher need glibc 2.29 or newer.
+- The container build is the existing `tools/portable/` path (sniper image
+  `registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest`), not a second one.
+- New player-side dependency: podman only. New maintainer-side tool: the AppImage type-2 runtime, pinned and checked
+  by sha256 (approved by the user 2026-12-11).
+- Disk needed, as the setup states it: about 10 GB free.
+- A re-run (update) keeps `bin/launcher.ini`, `mods/load-order.txt` (make_bundle.sh already does) and the saves.
+- Repository text in English; user-facing messages in plain words, no jargon.
+
+## Review Focus
+
+1. Paths with spaces and quotes: the default install folder is `~/Games/SSX On Tour`; game files are often under
+   `~/Downloads/SSX On Tour (USA)/`. Every step must work with both. (Test in Task 3.)
+2. Redump-style `.iso` with the video partition in front: the XDVDFS volume is not at offset 0. (Test in Task 1.)
+3. A run stopped half-way (Deck sleeps, network drops during the 3.9 GB pull, window closed): the next run resumes
+   from the last finished step, and an install folder is never left half-replaced. (Test in Task 3.)
+4. An install folder that already holds the player's settings and mods order: an update keeps them. (Test in Task 3.)
+5. The AppImage started from a folder where it cannot write (read-only USB stick, `noexec` mount): it says so
+   instead of failing silently. (Test in Task 5.)
+
+---
+
+### Task 0: Feasibility gate on the Deck (no code)
+
+**Files:** none committed. Results go to the section at the end of this plan.
+
+- [ ] **Step 1:** On the Deck (`deck@192.168.1.9`), copy this repo's tracked files, the patched toolkit
+  (`../xboxrecomp-ssxot`, no `.venv`, no `tools/*/output`) and `build-portable-spv/` into `~/.cache/ssxot-gate/`.
+  Game files: the Deck's existing `~/Games/SSX On Tour/game/`, linked, never copied off the Deck.
+- [ ] **Step 2:** Run there, by hand: `podman pull` of the sniper image; inside it, `scripts/setup.sh`'s venv step and
+  `scripts/regen.sh`; then `tools/portable/build_portable.sh`, `collect_libs.sh` in the image, and `make_bundle.sh`
+  into `~/.cache/ssxot-gate/out-folder`. Expected: a folder whose `Play SSX On Tour.sh` starts the game.
+- [ ] **Step 3:** Record: pull time and size, peak disk use (`du -sh` of the gate folder + `podman system df`), time
+  per step, whether pip installs capstone inside the image, anything rootless podman on SteamOS refuses.
+- [ ] **Step 4:** If a step fails with no simple fix: stop and report to the user before Task 1.
+- [ ] **Step 5:** Remove `~/.cache/ssxot-gate/` (keep the image: Task 6 reuses it).
+
+### Task 1: Disc image reader and the shared XBE check
+
+**Files:**
+- Create: `tools/xiso_extract.py`, `tools/check_xbe.py`
+- Modify: `scripts/linux-setup.sh` (the ISO branch in "2. the game files"; step 3's inline Python becomes a call)
+- Test: `tests/xiso_extract_test.py` (registered in `CMakeLists.txt` next to `apt_test`)
+
+**Interfaces:**
+- Produces: `python3 -I tools/xiso_extract.py <image.iso> <out dir>`: exit 0 and the disc's tree in `<out dir>`;
+  exit 1 with `not an Xbox disc image: <path>` on stderr when no volume is found. In the module:
+  `find_volume(f) -> int` (byte offset of the XDVDFS volume) and `extract(iso_path, out_dir) -> int` (files written).
+- Produces: `python3 -I tools/check_xbe.py <default.xbe>`: today's step-3 check moved as it is (same messages, exit
+  codes and success line).
+
+- [ ] **Step 1: Write the failing test.** It builds tiny XDVDFS images in a temp folder (no game data): header
+  `MICROSOFT*XBOX*MEDIA` at volume sector 32 (byte 0x10000), root directory sector and size after it; entries as the
+  binary tree (u16 left, u16 right in dwords, u32 sector, u32 size, u8 attributes, u8 name length, name, padded to
+  4 bytes, 0xFF fill at sector ends). Cases: `test_flat_at_offset_0` (two files round-trip),
+  `test_nested_dirs_and_spaces` (`data/fe/a b.big`), `test_volume_after_video_partition` (the image placed at
+  `0x18300000`, `0x2080000`, `0xFD90000` in a sparse file), `test_not_xbox` (random bytes: exit 1 and the message),
+  `test_empty_file` (size 0 extracts as an empty file).
+- [ ] **Step 2:** `python3 tests/xiso_extract_test.py`. Expected: FAIL, module not found.
+- [ ] **Step 3:** Implement `tools/xiso_extract.py` (standard library; seeks, never loads the image; refuses names
+  with `/` or `..`).
+- [ ] **Step 4:** Run the test. Expected: PASS.
+- [ ] **Step 5:** Move step 3 of `linux-setup.sh` into `tools/check_xbe.py`; the ISO branch tries extract-xiso, then
+  xdvdfs, then `tools/xiso_extract.py` (the "install extract-xiso or xdvdfs" error goes). Check: on the real rip the
+  same `default.xbe: ... NTSC-U build` line; on a non-SSX XBE the same message as before.
+- [ ] **Step 6:** `ctest` in build-linux: all pass. Commit `Setup: read Xbox disc images without extra tools`.
+
+### Task 2: A toolkit that arrives already patched
+
+**Files:**
+- Modify: `scripts/setup.sh`
+
+**Interfaces:**
+- Produces: when `$TK/.ssxot-toolkit` exists (one line: `193e299+<sha256 of patches/xboxrecomp-local.patch>`),
+  `setup.sh` skips clone/checkout/apply if that line matches the current base and patch and prints
+  `toolkit: bundled, patch <first 12 hex>`; a mismatch exits 1 with `bundled toolkit does not match this repo`.
+  No marker: today's behaviour.
+
+- [ ] **Step 1:** Check by hand in a temp parent: a toolkit copy without `.git` plus a correct marker → setup.sh
+  succeeds and makes the venv; a wrong marker → exit 1 and the message; the real `../xboxrecomp-ssxot` → today's
+  output (`local patch already applied`).
+- [ ] **Step 2:** Implement. Commit `Setup: accept a bundled, already patched toolkit`.
+
+### Task 3: The setup driver
+
+**Files:**
+- Create: `tools/release/setup_in_container.sh`
+- Modify: `tools/portable/build_portable.sh` (only if Task 0 found something it must do differently)
+- Test: `tests/setup_driver_test.py` (ctest)
+
+**Interfaces:**
+- Consumes: Task 1's `xiso_extract.py`, `check_xbe.py`; Task 2's marker; `build_portable.sh` (`SSXOT_REPO`,
+  `SPV_DIR`, `SNIPER_IMAGE`), `collect_libs.sh BUILD_DIR OUT`, `make_bundle.sh BUILD_OUT DEST`.
+- Produces: `setup_in_container.sh <game files: folder or .iso> <install folder>`, environment: `SSXOT_BUNDLE`
+  (holds `ssxot-recomp/`, `xboxrecomp-ssxot/`, `spv/`; default two levels above the script), `SSXOT_WORK` (default
+  `~/.cache/ssxot-setup`), `PODMAN` (default `podman`; tests put a stub here), `SSXOT_MIN_FREE_GB` (default 10).
+- Produces: stdout protocol, one line each, read by Task 4: `@@step <n> <total> <text>`, `@@progress <0-100>`
+  (pull and ninja), `@@error <plain sentence>`, `@@done <install folder>`. Anything else is log text. Exit 0 only
+  after `@@done`. The full log also goes to `<work>/setup.log`.
+- Produces: `<install folder>/bin/setup-version` holding `SSXOT_VERSION` (default: `bundle/VERSION`, else `dev`),
+  written last.
+
+Driver steps (each skipped when `<work>/done-<n>` exists and its inputs are unchanged): 1 podman and free space;
+2 copy the bundled sources to the work folder; 3 game files (link a folder's contents as `linux-setup.sh` does;
+extract an `.iso` to `<work>/game`); 4 `check_xbe.py`; 5 pull the image; 6 toolkit venv + regen inside the image;
+7 `build_portable.sh`; 8 `collect_libs.sh` in the image; 9 `make_bundle.sh` into `<install>.new` seeded with the old
+folder's `bin/launcher.ini` and `mods/load-order.txt`, then swap (old folder renamed `<install>.old`, removed only
+after the swap).
+
+- [ ] **Step 1: Write the failing tests** (stub podman: logs its arguments; for `run` it executes the `bash -c`
+  payload on the host with `cmake`/`ninja`/`gcc` stubs that create the expected outputs). Paths contain spaces and `'`.
+  `test_no_podman` → `@@error` naming the apt/dnf/pacman install line, exit 1, nothing written;
+  `test_low_disk` (`SSXOT_MIN_FREE_GB=999999`) → `@@error` with free and needed GB;
+  `test_wrong_game` (an XBE with another title id, made by the test) → `@@error` with check_xbe's message;
+  `test_not_xbox_iso` → `@@error` containing `not an Xbox disc image`;
+  `test_pull_fails` (stub `pull` exits 125) → `@@error` saying the build tools could not be downloaded and to check
+  the internet connection;
+  `test_happy_path` → steps 1..9 in order, `@@done`, `setup-version` present, no `.new`/`.old` left;
+  `test_resume` (stub fails step 7 once) → the second run starts at step 7 (no second pull in the stub's log);
+  `test_update_keeps_settings` (install folder with a `launcher.ini` and `load-order.txt`) → both unchanged.
+- [ ] **Step 2:** `python3 tests/setup_driver_test.py`. Expected: FAIL (no driver).
+- [ ] **Step 3:** Implement the driver (bash, `set -euo pipefail`, every path quoted; one `fail()` that prints
+  `@@error`, the log's last lines, exits 1).
+- [ ] **Step 4:** Tests PASS; `ctest` all pass.
+- [ ] **Step 5:** Real run here (real podman, real rip, `SSXOT_WORK` and install folder in the scratchpad): the
+  folder's `bin/ssxot_recomp` passes the headless check from CLAUDE.md. Commit
+  `Release: setup driver that builds the game in the Steam Runtime image`.
+
+### Task 4: The launcher's setup page
+
+**Files:**
+- Create: `src/launcher/setup_proto.c`, `src/launcher/setup_proto.h`
+- Modify: `src/launcher/launcher_sdl.c` (new `--setup <bundle dir>` mode in `main`), `CMakeLists.txt` (source + test)
+- Test: `tests/setup_proto_test.c`
+
+**Interfaces:**
+- Produces in `setup_proto.h`:
+  ```c
+  typedef enum { SP_LOG, SP_STEP, SP_PROGRESS, SP_ERROR, SP_DONE } SetupLineKind;
+  typedef struct { SetupLineKind kind; int step, total, percent; char text[512]; } SetupLine;
+  void setup_parse_line(const char *line, SetupLine *out);  /* malformed @@ lines become SP_LOG */
+  int setup_version_matches(const char *install_dir, const char *version);  /* 1: bin/setup-version == version */
+  ```
+- Consumes: Task 3's protocol, `setup.log` and `setup-version`.
+
+- [ ] **Step 1: Write the failing test:** `@@step 3 9 Translating the game` → SP_STEP 3, 9, text; `@@progress 41` →
+  41; `@@progress 140` and `@@step x y` → SP_LOG; `@@error ...` and `@@done /a b` → their kinds and text; plain text →
+  SP_LOG; a 600-byte line is cut, not overflowed; `setup_version_matches` equal / different / missing file, in a path
+  with spaces.
+- [ ] **Step 2:** Build and run: FAIL (missing symbols). **Step 3:** Implement `setup_proto.c`. **Step 4:** PASS.
+- [ ] **Step 5:** The page in `launcher_sdl.c` with the existing widgets (`button`, the text field, `browse` via
+  zenity/kdialog, which offers a folder or an `.iso`): rows "Game files" and "Install to" (default
+  `~/Games/SSX On Tour`), button Build (Update when an older `setup-version` is there). Running: "Step n of total" and
+  its text, a bar for `@@progress`, the last 6 log lines. `@@error`: the sentence in red, "Open logs" (the work
+  folder) and "Try again". `@@done`: Play (runs the installed `Play SSX On Tour.sh`) and one line on adding it to
+  Steam. The driver is a child with a pipe (`posix_spawn`, non-blocking reads each frame); closing the window while
+  it runs asks first, then stops it.
+- [ ] **Step 6:** Check with the headless shim (LD_PRELOAD on `SDL_RenderPresent`, `SDL_VIDEODRIVER=dummy`) and a fake
+  driver printing a scripted protocol: frames for idle, step 5 at 41 %, error, done. Keep them for the PR. Commit
+  `Launcher: setup page for the first build`.
+
+### Task 5: AppRun and the AppImage build
+
+**Files:**
+- Create: `tools/release/build_appimage.sh`, `tools/release/AppRun`, `tools/release/check_release_tree.sh`,
+  `tools/release/ssxot.desktop`, `tools/release/ssxot.png` (our own icon, no game art)
+- Test: `tests/release_tree_test.sh` (ctest)
+
+**Interfaces:**
+- Produces: `check_release_tree.sh <dir>`: exit 1 listing every forbidden path (`src/recomp/gen/`, `game/`,
+  `decomp/`, `*.xbe`, `*.xbe_orig`, `*.big`, `*.viv`, `mods/graphics-menu*`, `mods/shop-preview*`), else exit 0.
+- Produces: `build_appimage.sh [out dir]` → `SSX_On_Tour-setup-<version>-x86_64.AppImage`, `<version>` from
+  `git describe --tags --always`. AppDir: `AppRun`, `ssxot.desktop`, `ssxot.png`, `usr/bin/launcher` + `usr/lib/`
+  (collect_libs on the launcher), `bundle/ssxot-recomp/` (`git archive HEAD`), `bundle/xboxrecomp-ssxot/` (patched
+  toolkit + Task 2 marker; no `.git`, `.venv`, `tools/*/output`), `bundle/spv/` (prepare_spv.sh output),
+  `bundle/VERSION`.
+- Produces: `AppRun`: if `$SSXOT_INSTALL` (default `~/Games/SSX On Tour`) has `bin/setup-version` equal to
+  `bundle/VERSION`, exec that folder's `SSX On Tour Settings.sh`; else exec the bundled launcher with
+  `--setup "$APPDIR/bundle"`.
+- Runtime: the AppImage project's type-2 runtime, its newest tagged release when this task runs; URL and sha256 are
+  constants in `build_appimage.sh`; the download is checked before use and cached in `build-appimage/`.
+
+- [ ] **Step 1: Write the failing test** `tests/release_tree_test.sh`: a temp tree with each forbidden path → exit 1,
+  each named; a clean tree → exit 0; names with spaces.
+- [ ] **Step 2:** Run: FAIL. **Step 3:** Implement `check_release_tree.sh`. **Step 4:** PASS.
+- [ ] **Step 5:** Implement `build_appimage.sh` and `AppRun`; the script runs `check_release_tree.sh` on the AppDir
+  and stops on a hit. It must work in a clone without `game/` (run it in a fresh `git worktree`).
+- [ ] **Step 6:** Checks: `unsquashfs -l` of the AppImage passes `check_release_tree.sh`; size under 100 MB;
+  `--appimage-extract-and-run` with a temp `HOME` shows the setup page; with `SSXOT_INSTALL` on a read-only path the
+  page says where it cannot write (Review Focus 5).
+- [ ] **Step 7:** Commit `Release: setup AppImage`.
+
+### Task 6: End to end, here and on the Deck
+
+- [ ] **Step 1:** Here: the AppImage with a fresh temp `HOME` (image already pulled), the real rip as a folder, Build,
+  Play: the game starts (headless check). Then as an `.iso`: a real one if the user has it, else one made from the
+  folder with the Task 1 test's image writer; note which.
+- [ ] **Step 2:** Start it again: the installed launcher opens directly. Change `bundle/VERSION` (extracted AppDir):
+  it offers Update, and the settings survive.
+- [ ] **Step 3:** Push the branch, open the PR on the fork (`-R fedetammaro/SSXOnTour-recomp`): work done, changed
+  files, outcome (functional), setup page screenshots, and a Deck checklist with boxes: copy the AppImage to the Deck;
+  Desktop Mode: start it, pick the game files, Build (note the time), Play; add `Play SSX On Tour.sh` to Steam, start
+  it in Game Mode; start the AppImage again: the launcher opens directly; old saves and settings still there.
+
+### Task 7: Release workflow (draft only)
+
+**Files:**
+- Create: `.github/workflows/release.yml`
+
+- [ ] **Step 1:** On a `v*` tag: Ubuntu runner; install podman, glslc, squashfs-tools; `scripts/setup.sh` (toolkit),
+  `tools/portable/prepare_spv.sh`, `tools/release/build_appimage.sh`; attach the AppImage to a **draft** release.
+  No game files exist on the runner; the release tree check is the guard.
+- [ ] **Step 2:** Validate with `act` if installed; otherwise ask the user before pushing a test tag to the fork.
+  Commit `CI: build the setup AppImage on a tag (draft release)`.
+
+### Task 8: README refresh and screenshots (branch `docs/grand-opening` from master, after the PR above merges)
+
+**Files:**
+- Modify: `README.md`, `docs/README.md`, `docs/LINUX.md` (only what is stale), `docs/screenshots/launcher.png`
+- Create: `docs/screenshots/setup.png`
+
+- [ ] **Step 1:** "Get started" in two routes: "Steam Deck and beginners" (the AppImage from Releases, what it does,
+  10 GB, the podman line for Ubuntu/Mint, adding it to Steam) and "Linux desktop" (clone + `scripts/linux-setup.sh`,
+  which now reads `.iso` files with nothing else installed).
+- [ ] **Step 2:** Stale items: toolkit PR #265 merged upstream (#266 open); "Play on another computer" points most
+  people to the AppImage; the manual mod commands (the setup makes the mods); `docs/README.md`'s SSX 3 notes checked
+  per doc.
+- [ ] **Step 3:** "What you get" / "What works": Steam Deck Game Mode and external monitor, sound without clicks, the
+  loading-crash and results-screen fixes, Vulkan validation-clean renderer only if it reads naturally. No small fixes.
+- [ ] **Step 4:** New `launcher.png` and `setup.png`, taken as before (copy run under X11, `xprop` + `import`), in Git LFS.
+- [ ] **Step 5:** Every link resolves (repo links with `gh api`, local paths exist). PR with before/after screenshots
+  of the README's launcher section.
+
+## Results (filled in while executing)
+
+- Task 0:
