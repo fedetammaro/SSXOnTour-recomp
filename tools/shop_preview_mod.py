@@ -9,9 +9,10 @@ back. Off (not in the launcher's mod list), the game plays as shipped.
 
 The shop screens are EA APT movies (Flash-like bytecode) in data/fe/screens/screens.viv. The game opens
 `screens.viv|<member>` as a loose file before the archive, so the mod holds patched copies of the three shop
-screens under that name. The patch rewrites the input handler's dead debug branch (extern.Debug + CIRCLE) and
-its default call, in place and the same size: the APT loader relocates each code stream in order, and a jump
-out of the handler never ran. Each file's bytes are checked first; a shop that does not match is left out.
+screens under that name, with `@` for the `|` (docs/MODS.md). The patch rewrites the input handler's dead
+debug branch (extern.Debug + CIRCLE) and its default call, in place and the same size: the APT loader
+relocates each code stream in order, and a jump out of the handler never ran. Each file's bytes are checked
+first; a shop that does not match is left out.
 """
 import os
 import shutil
@@ -167,7 +168,7 @@ def main():
             except (KeyError, ValueError, AssertionError, IndexError, StopIteration) as e:
                 print('%s: left out (%r)' % (shop, e))
                 continue
-            path = os.path.join(new, VIV + '|' + member)
+            path = os.path.join(new, VIV + '@' + member)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'wb') as f:
                 f.write(data)

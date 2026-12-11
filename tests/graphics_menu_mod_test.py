@@ -96,7 +96,7 @@ if os.path.exists(viv):
             check(os.listdir(mods) == ['graphics-menu'], 'nothing else is left: %s' % os.listdir(mods))
             made.append(files(mods))
         check(made[0] == made[1], 'two runs give the same bytes')
-        names = {VIV + '|' + DIR + s + '.big': s for s in ('optionsmenu', 'graphics', 'effects')}
+        names = {VIV + '@' + DIR + s + '.big': s for s in ('optionsmenu', 'graphics', 'effects')}
         check(set(made[0]) == {'mod.txt', *names}, 'the files of the mod: %s' % list(made[0]))
         m = {stem: movie(made[0][path], stem) for path, stem in names.items()}
 

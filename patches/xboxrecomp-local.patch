@@ -4980,10 +4980,10 @@ index 1ad4fff..ee0dbc3 100644
 +}
 diff --git i/src/kernel/kernel_mods.c w/src/kernel/kernel_mods.c
 new file mode 100644
-index 0000000..81443de
+index 0000000..4128053
 --- /dev/null
 +++ w/src/kernel/kernel_mods.c
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,134 @@
 +/* Asset mods: whole-file overrides of the game folder (kernel_mods.h). */
 +#include "kernel_mods.h"
 +
@@ -5088,7 +5088,7 @@ index 0000000..81443de
 +
 +int xbox_mods_lookup(const char *rel, char *out, size_t out_size, int (*exists)(char *path))
 +{
-+    int i;
++    int i, at;
 +    if (!rel || !*rel || strstr(rel, ".."))
 +        return 0;
 +    while (*rel == '/')
@@ -5104,19 +5104,26 @@ index 0000000..81443de
 +    if (!s_count)
 +        return 0;
 +    for (i = s_count - 1; i >= 0; i--) {
-+        if ((size_t)snprintf(out, out_size, "%s/%s/%s", s_dir, s_names[i], rel) >= out_size)
-+            continue;
-+        if (exists(out))
-+            return i + 1;
++        /* An archive member ("x.viv|data/y"): the name with '@' first, then as the game asks. */
++        for (at = strchr(rel, '|') != NULL; at >= 0; at--) {
++            char *p;
++            if ((size_t)snprintf(out, out_size, "%s/%s/%s", s_dir, s_names[i], rel) >= out_size)
++                break;
++            for (p = out + strlen(out) - strlen(rel); at && *p; p++)
++                if (*p == '|')
++                    *p = '@';
++            if (exists(out))
++                return i + 1;
++        }
 +    }
 +    return 0;
 +}
 diff --git i/src/kernel/kernel_mods.h w/src/kernel/kernel_mods.h
 new file mode 100644
-index 0000000..87483f7
+index 0000000..a33caaa
 --- /dev/null
 +++ w/src/kernel/kernel_mods.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,42 @@
 +/*
 + * Asset mods: whole-file overrides of the game folder.
 + *
@@ -5124,6 +5131,10 @@ index 0000000..87483f7
 + * (blank lines and lines starting with '#' are skipped); a later line wins
 + * over an earlier one. Each mod folder mirrors the game folder, so
 + * mods/<name>/data/x.big replaces game/data/x.big. Mods are only read.
++ *
++ * A title may ask for an archive's member as "x.viv|data/y.big". A mod names
++ * it "x.viv@data/y.big": exFAT, FAT32 and NTFS refuse '|' in a name, so a mod
++ * copied through one of them would lose the file. A '|' name is found too.
 + */
 +#ifndef XBOX_KERNEL_MODS_H
 +#define XBOX_KERNEL_MODS_H
@@ -15550,10 +15561,10 @@ index 0000000..7262e70
 +add_test(NAME kernel_mods_test COMMAND kernel_mods_test)
 diff --git i/tests/kernel_mods/test_main.c w/tests/kernel_mods/test_main.c
 new file mode 100644
-index 0000000..ca11651
+index 0000000..86a08a7
 --- /dev/null
 +++ w/tests/kernel_mods/test_main.c
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,138 @@
 +/* kernel_mods: load order, name checks and lookup order. */
 +#include "kernel_mods.h"
 +
@@ -15619,6 +15630,16 @@ index 0000000..ca11651
 +    put("a/data/only_a.big", "a");
 +    put("b/data/both.big", "b");
 +    put("b/data/upper.big", "b");
++    /* An archive member: '@' for the '|' that exFAT, FAT32 and NTFS refuse in a name. */
++    dir("a/data/x.viv@data"); dir("b/data/x.viv@data");
++    put("a/data/x.viv@data/m.big", "a");
++    put("a/data/x.viv@data/both.big", "a");
++    put("b/data/x.viv@data/both.big", "b");
++#ifndef _WIN32
++    dir("a/data/x.viv|data"); dir("b/data/x.viv|data");
++    put("a/data/x.viv|data/old.big", "a");
++    put("b/data/x.viv|data/m.big", "b");
++#endif
 +    put("load-order.txt", "# comment\r\n\r\n  a  \r\n../escape\r\nx/y\r\nb\r\n");
 +
 +    CHECK(xbox_mods_init(root) == 2);
@@ -15635,6 +15656,16 @@ index 0000000..ca11651
 +    CHECK(xbox_mods_lookup("data/none.big", out, sizeof out, file_exists) == 0);
 +    CHECK(xbox_mods_lookup("data/../load-order.txt", out, sizeof out, file_exists) == 0);
 +    CHECK(xbox_mods_lookup("data/UPPER.BIG", out, sizeof out, lower_then_exists) == 2);
++
++    CHECK(xbox_mods_lookup("data/x.viv|data/both.big", out, sizeof out, file_exists) == 2);
++    CHECK(strstr(out, "/b/data/x.viv@data/both.big") != NULL);
++    CHECK(xbox_mods_lookup("data/x.viv|data/none.big", out, sizeof out, file_exists) == 0);
++#ifdef _WIN32
++    CHECK(xbox_mods_lookup("data/x.viv|data/m.big", out, sizeof out, file_exists) == 1);
++#else
++    CHECK(xbox_mods_lookup("data/x.viv|data/old.big", out, sizeof out, file_exists) == 1);   /* '|' still works */
++    CHECK(xbox_mods_lookup("data/x.viv|data/m.big", out, sizeof out, file_exists) == 2);     /* load order first */
++#endif
 +
 +    /* RECOMP_EMPTY_FILES: a match reads as the empty device, ahead of any
 +     * mod, and works with no mods enabled. */

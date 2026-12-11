@@ -58,6 +58,15 @@ if os.path.exists(viv):
             pass
         big = m.make_shop(members['data/fe/screens/ssx/fe/shops/%s.big' % shop])
         check(m.refpack_unpack(dict(m.big_read(big))[stem + '.apt']) == new, shop + ': the mod file holds the patch')
+    with tempfile.TemporaryDirectory() as tmp:
+        r = subprocess.run([sys.executable, m.__file__, os.path.join(os.path.dirname(__file__), '..', 'game'), tmp],
+                           capture_output=True, text=True)
+        check(r.returncode == 0, 'the mod is made: %s' % r.stderr)
+        # '@', not '|': exFAT, FAT32 and NTFS refuse '|' in a name, and a copy through them lost these files.
+        made = {m.VIV + '@data/fe/screens/ssx/fe/shops/%s.big' % shop for shop in m.SHOPS}
+        top = os.path.join(tmp, 'shop-preview')
+        have = {os.path.relpath(os.path.join(d, n), top) for d, _, names in os.walk(top) for n in names}
+        check(have == {'mod.txt', *made}, 'the files of the mod: %s' % have)
 else:
     print('no game/%s: shop patch not checked' % m.VIV)
 

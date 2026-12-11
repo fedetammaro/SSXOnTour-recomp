@@ -6,10 +6,11 @@
 With the mod on, the game's Options menu has one more entry, GRAPHICS. It opens a page with the port's graphics
 settings, and that page's EFFECTS opens a second one. Off (not in the launcher's mod list), the game plays as shipped.
 
-The screens are EA APT movies (tools/apt.py) in data/fe/screens/screens.viv; the game opens `screens.viv|<member>` as a
-loose file before the archive. Both pages are copies of the Options screen with their own class name, because a screen
-deletes its class when it closes. Their rows hold no settings: they show the text of `Options.GfxState` and send the
-buttons to `Options.GfxStep` and `Options.GfxSave`, which the port adds to the game (src/gfx_menu.c, src/gfx_rows.c).
+The screens are EA APT movies (tools/apt.py) in data/fe/screens/screens.viv; the game opens `screens.viv|<member>` as
+a loose file before the archive, and the mod's files have `@` for the `|` (docs/MODS.md). Both pages are copies of the
+Options screen with their own class name, because a screen deletes its class when it closes. Their rows hold no
+settings: they show the text of `Options.GfxState` and send the buttons to `Options.GfxStep` and `Options.GfxSave`,
+which the port adds to the game (src/gfx_menu.c, src/gfx_rows.c).
 """
 import hashlib
 import os
@@ -290,7 +291,7 @@ def main():
         with open(os.path.join(game, VIV), 'rb') as f:
             screens = make(f.read())
         for member, data in screens.items():
-            path = os.path.join(new, VIV + '|' + member)
+            path = os.path.join(new, VIV + '@' + member)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'wb') as f:
                 f.write(data)

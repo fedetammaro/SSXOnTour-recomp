@@ -21,6 +21,9 @@ mods/
   if an enabled mod has it, else the game's own. Names match without regard to case. SSX 3 does not write to its
   game folder, so mod files are only read; the layer itself does not block a write.
   The SSX modding community's tools (for example SSXModding/SSXTools) read and write SSX 3's formats.
+- **Files inside an archive**: the game asks for some as `screens.viv|data/...`. Name the mod's file with `@` for the
+  `|`: `data/fe/screens/screens.viv@data/...`. exFAT, FAT32 and NTFS refuse `|` in a name, so a mod copied on a USB
+  stick or SD card lost those files. A name with `|` still works where the disk allows it.
 - **Textures**: a texture key is the hash of the original texture's pixels. `RECOMP_TEX_DUMP=<dir>` writes every
   texture the game decodes as `<key>_<w>x<h>_f<format>.tga`, so you can find the key of the one you want to change.
   A surface redrawn every frame is written for its first 8 frames only: from an address's 9th new set of pixels, each
@@ -57,7 +60,7 @@ as shipped. **Verified** (headless on save copies, mod on and off, 2026-10-27: H
 Shaved, Dyed, B restores the mohawk; Boots shows its first boots; money unchanged; leaving and coming back shows
 the equipped look; `tests/shop_preview_mod_test.py`).
 - The game opens `screens.viv|<member>` as a loose file before the archive, so a mod file at
-  `data/fe/screens/screens.viv|data/fe/screens/ssx/fe/shops/<shop>.big` replaces that member. **Verified** (the
+  `data/fe/screens/screens.viv@data/fe/screens/ssx/fe/shops/<shop>.big` replaces that member. **Verified** (the
   kernel log's "asset mod shop-preview replaces ...", and the patched screen ran).
 - The shop screens are EA APT: RefPack-compressed, Flash-like bytecode with a constant pool. The loader relocates
   each code stream in order, so a patch is made in place, the same size: here the input handler's dead debug branch
