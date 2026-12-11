@@ -384,6 +384,9 @@ static int make_image_ms(VkrContext *c, VkFormat fmt, VkImageUsageFlags usage,
     ai.allocationSize = mr.size; ai.memoryTypeIndex = (uint32_t)t;
     CK(vkAllocateMemory(c->dev, &ai, NULL, mem));
     CK(vkBindImageMemory(c->dev, *img, *mem, 0));
+    /* a transfer-only image (resolve, downscale) may not have a view: VUID-04441 */
+    if (!(usage & ~(VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
+        return 1;
     vi.image = *img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
     vi.subresourceRange.aspectMask = aspect;
     vi.subresourceRange.levelCount = levels; vi.subresourceRange.layerCount = 1;
@@ -1214,6 +1217,7 @@ VkrContext *vkr_create(void)
         di.pEnabledFeatures = &en;
     }
     f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
+    f13.shaderDemoteToHelperInvocation = VK_TRUE;   /* the shaders' discard; required in 1.3 */
     if (VK_API_VERSION_MINOR(dev_api) >= 4 || VK_API_VERSION_MAJOR(dev_api) > 1) {
         f14.pushDescriptor = VK_TRUE;
         f13.pNext = &f14;
@@ -1252,7 +1256,8 @@ VkrContext *vkr_create(void)
         if (!make_buffer(c, VKR_BUF_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
                          | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
                          | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
-                         | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &fr->buf, &fr->buf_mem, &map))
+                         | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                         | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &fr->buf, &fr->buf_mem, &map))
             goto fail;
         fr->buf_map = (uint8_t *)map;
     }
