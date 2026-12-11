@@ -155,6 +155,25 @@ int main(void)
     /* "29 Left", under the clock, stays in the middle. */
     CHECK(shift_of((HudBox){279, 291, 93, 111}) == 0.0f);
 
+    /* Trick-Off: the score grows to the left with each digit, towards the
+     * boost meter, which crosses the screen's centre line. From six digits
+     * on it was "on the same line" as the meter and took it to the right
+     * edge. The meter stays, the score goes, at any length. */
+    for (int digits = 1; digits <= 9; digits++) {
+        HudBox b[64] = {{226, 475, 390, 426}, {168, 223, 385, 447}, {226, 477, 433, 448}, {172, 218, 390, 443}};
+        int n = 4, glyphs = digits + (digits - 1) / 3;
+        for (int i = 0; i < glyphs; i++) {
+            float x = 591.0f - 13.0f * (float)i;
+            b[n++] = (HudBox){x - 12, x, 424, 444};
+            b[n++] = (HudBox){x - 14, x - 3, 424, 444};
+        }
+        layout(b, n);
+        CHECK(shift_of((HudBox){168, 223, 385, 447}) == 0.0f);      /* goggles */
+        CHECK(shift_of((HudBox){226, 477, 433, 448}) == 0.0f);      /* rails */
+        CHECK(shift_of((HudBox){230, 427, 425, 445}) == 0.0f);      /* fill */
+        CHECK(shift_of((HudBox){579, 591, 424, 444}) == 0.25f);     /* score */
+    }
+
     if (fails)
         fprintf(stderr, "%d check(s) failed\n", fails);
     return fails != 0;

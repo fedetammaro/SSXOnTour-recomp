@@ -50,6 +50,8 @@ static double vkr_now_ms(void)
 #define VKR_SPEC_WORDS 39               /* xbox.frag SPEC + S0..S37 */
 #define VKR_PIPE_INDEX 8192
 
+#define VKR_OFF_MAX 8                 /* offscreen targets kept; a level uses up to six */
+
 struct VkrTex {
     uint64_t key;
     uint32_t w, h;
@@ -187,12 +189,13 @@ struct VkrContext {
      * the main target's are kept in `main`. */
     struct VkrOff {
         uint32_t key, w, h, sw, sh, valid, in_rt;
+        uint32_t last_use;          /* flip serial of the last draw into it or lookup */
         float scale;
         VkImage color, depth;
         VkDeviceMemory color_mem, depth_mem;
         VkImageView color_view, depth_view;
         struct VkrTex *tex;
-    } off[8];
+    } off[VKR_OFF_MAX];
     int noff, cur_off;
     struct {
         VkImage color, depth; VkImageView color_view, depth_view;
@@ -1347,6 +1350,13 @@ static void free_image(VkrContext *c, VkImage *img, VkDeviceMemory *mem, VkImage
     *view = VK_NULL_HANDLE; *img = VK_NULL_HANDLE; *mem = VK_NULL_HANDLE;
 }
 
+static void off_free(VkrContext *c, struct VkrOff *o)
+{
+    free_image(c, &o->color, &o->color_mem, &o->color_view);
+    free_image(c, &o->depth, &o->depth_mem, &o->depth_view);
+    free(o->tex);
+}
+
 static void free_readback(VkrContext *c, VkBuffer *b, VkDeviceMemory *m, uint8_t **map)
 {
     vkDestroyBuffer(c->dev, *b, NULL);
@@ -1478,11 +1488,8 @@ void vkr_destroy(VkrContext *c)
     free_scene(c);
     for (int i = 0; i < 2; i++)
         if (c->fs_tags[i]) vkDestroyShaderModule(c->dev, c->fs_tags[i], NULL);
-    for (int i = 0; i < c->noff; i++) {
-        free_image(c, &c->off[i].color, &c->off[i].color_mem, &c->off[i].color_view);
-        free_image(c, &c->off[i].depth, &c->off[i].depth_mem, &c->off[i].depth_view);
-        free(c->off[i].tex);
-    }
+    for (int i = 0; i < c->noff; i++)
+        off_free(c, &c->off[i]);
     for (int i = 0; i < VKR_FRAMES; i++) {
         vkDestroyBuffer(c->dev, c->fr[i].buf, NULL);
         vkFreeMemory(c->dev, c->fr[i].buf_mem, NULL);
@@ -1972,6 +1979,22 @@ void vkr_offscreen_done(VkrContext *c)
     c->cur_off = -1;
 }
 
+/* Every level brings new targets: the one unused the longest makes room. Not
+ * one of this frame, whose image a later draw may still sample. */
+static int off_make_room(VkrContext *c)
+{
+    int i, old = 0;
+    for (i = 1; i < c->noff; i++)
+        if (c->flip_serial - c->off[i].last_use > c->flip_serial - c->off[old].last_use)
+            old = i;
+    if (c->off[old].last_use == c->flip_serial || !flush_wait(c))
+        return 0;
+    vkDeviceWaitIdle(c->dev);           /* the frames in flight may sample it */
+    off_free(c, &c->off[old]);
+    c->off[old] = c->off[--c->noff];
+    return begin_cmd(c);
+}
+
 int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float scale, float zmax)
 {
     struct VkrOff *o = NULL;
@@ -1981,15 +2004,17 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
     for (i = 0; i < c->noff; i++)
         if (c->off[i].key == key && c->off[i].w == w && c->off[i].h == h)
             o = &c->off[i];
+    if (o)
+        o->last_use = c->flip_serial;
     if (c->cur_off >= 0 && o == &c->off[c->cur_off])
         return 1;
     vkr_offscreen_done(c);
     if (!o) {
-        if (c->noff == 8)
+        if (c->noff == VKR_OFF_MAX && !off_make_room(c))
             return 0;
         o = &c->off[c->noff];
         memset(o, 0, sizeof *o);
-        o->key = key; o->w = w; o->h = h; o->scale = scale;
+        o->key = key; o->w = w; o->h = h; o->scale = scale; o->last_use = c->flip_serial;
         o->sw = (uint32_t)((float)w * scale + 0.5f); o->sh = (uint32_t)((float)h * scale + 0.5f);
         end_pass(c);
         if (!make_image(c, VK_FORMAT_B8G8R8A8_UNORM,
@@ -2060,6 +2085,7 @@ VkrTex *vkr_offscreen_tex(VkrContext *c, uint32_t key)
         if (c->off[i].key == key && c->off[i].valid) {
             if (c->cur_off == i)
                 return NULL;            /* sampling the target being drawn: not supported */
+            c->off[i].last_use = c->flip_serial;
             return c->off[i].tex;
         }
     return NULL;
