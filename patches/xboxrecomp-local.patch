@@ -11633,10 +11633,10 @@ index 08bae4b..e2c9398 100644
  #endif
 diff --git i/src/video/fb_present_sdl.c w/src/video/fb_present_sdl.c
 new file mode 100644
-index 0000000..8a42397
+index 0000000..d109584
 --- /dev/null
 +++ w/src/video/fb_present_sdl.c
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,546 @@
 +/**
 + * POSIX counterpart of fb_present.c: show the guest framebuffer in an SDL2
 + * window. Same contract (RECOMP_FB_WINDOW, flip-time copy, BMP dump, snap
@@ -11964,18 +11964,20 @@ index 0000000..8a42397
 +
 +/* Alt+Enter / F11 or xbox_FramebufferSetFullscreen: borderless fullscreen (the
 + * desktop's size), and back, as fb_present.c does on Windows. */
-+static int s_fullscreen, s_fullscreen_want = -1;   /* what the window is; what was asked for, -1 = nothing */
++static int s_fullscreen, s_fullscreen_new;     /* the last choice; 1 = the window thread has not done it yet */
 +
 +/* Any thread; the window thread does it. */
 +void xbox_FramebufferSetFullscreen(int on)
 +{
-+    __atomic_store_n(&s_fullscreen_want, on != 0, __ATOMIC_RELEASE);
++    __atomic_store_n(&s_fullscreen, on != 0, __ATOMIC_RELAXED);
++    __atomic_store_n(&s_fullscreen_new, 1, __ATOMIC_RELEASE);
 +}
 +
++/* The choice, not SDL's window flag: gamescope (Steam's Game Mode) shows a
++ * window full and the flag can still say it is not. */
 +int xbox_FramebufferIsFullscreen(void)
 +{
-+    int want = __atomic_load_n(&s_fullscreen_want, __ATOMIC_ACQUIRE);
-+    return want >= 0 ? want : __atomic_load_n(&s_fullscreen, __ATOMIC_ACQUIRE);
++    return __atomic_load_n(&s_fullscreen, __ATOMIC_RELAXED);
 +}
 +
 +static void fb_set_fullscreen(SDL_Window *win, int on)
@@ -11988,15 +11990,8 @@ index 0000000..8a42397
 +
 +static void fb_fullscreen_poll(SDL_Window *win)
 +{
-+    int want = __atomic_load_n(&s_fullscreen_want, __ATOMIC_ACQUIRE);
-+    int is = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
-+    if (want >= 0 && want != is) {
-+        fb_set_fullscreen(win, want);
-+        is = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
-+    }
-+    __atomic_store_n(&s_fullscreen, is, __ATOMIC_RELEASE);
-+    if (want >= 0)                      /* done, unless asked again meanwhile */
-+        __atomic_compare_exchange_n(&s_fullscreen_want, &want, -1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
++    if (__atomic_exchange_n(&s_fullscreen_new, 0, __ATOMIC_ACQUIRE))
++        fb_set_fullscreen(win, xbox_FramebufferIsFullscreen());
 +}
 +
 +static void *fb_thread(void *unused)
@@ -12020,8 +12015,10 @@ index 0000000..8a42397
 +         * gamescope (Steam's Game Mode) a plain window keeps its 640x480. */
 +        const char *fs = getenv("RECOMP_FULLSCREEN");
 +        Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
-+        if (fs && *fs && *fs != '0')
++        if (fs && *fs && *fs != '0') {
 +            flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
++            __atomic_store_n(&s_fullscreen, 1, __ATOMIC_RELAXED);
++        }
 +        win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
 +                               SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
 +                               (int)s_fb_width, (int)s_fb_height, flags);
@@ -12054,9 +12051,10 @@ index 0000000..8a42397
 +            } else if (e.type == SDL_KEYDOWN &&
 +                       (e.key.keysym.sym == SDLK_F11 ||
 +                        (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
-+                /* Not passed to the game: Enter is Start. */
++                /* Not passed to the game: Enter is Start. The flag here: the
++                 * desktop may have changed the window since the last choice. */
 +                if (!e.key.repeat)
-+                    xbox_FramebufferSetFullscreen(!xbox_FramebufferIsFullscreen());
++                    xbox_FramebufferSetFullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP));
 +            } else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
 +                int vk = sdl_to_vk(e.key.keysym.sym);
 +                /* RECOMP_KEY_TRACE: each key as it arrives, as in fb_present.c,
@@ -14246,6 +14244,113 @@ index 8e9325e..c48a825 100644
  #define xmm0 g_xmm0
  #define xmm1 g_xmm1
  #define xmm2 g_xmm2
+diff --git i/tests/fb_fullscreen/CMakeLists.txt w/tests/fb_fullscreen/CMakeLists.txt
+new file mode 100644
+index 0000000..9c4eae2
+--- /dev/null
++++ w/tests/fb_fullscreen/CMakeLists.txt
+@@ -0,0 +1,10 @@
++cmake_minimum_required(VERSION 3.20)
++project(fb_fullscreen_test C)
++set(CMAKE_C_STANDARD 11)
++# fb_present_sdl.c alone, with the test's own SDL_GetWindowFlags and SDL_SetWindowFullscreen before SDL's.
++find_package(SDL2 REQUIRED)
++find_package(Threads REQUIRED)
++add_executable(fb_fullscreen_test test_main.c ../../src/video/fb_present_sdl.c)
++target_link_libraries(fb_fullscreen_test PRIVATE SDL2::SDL2 Threads::Threads)
++enable_testing()
++add_test(NAME fb_fullscreen_test COMMAND fb_fullscreen_test)
+diff --git i/tests/fb_fullscreen/test_main.c w/tests/fb_fullscreen/test_main.c
+new file mode 100644
+index 0000000..d70664d
+--- /dev/null
++++ w/tests/fb_fullscreen/test_main.c
+@@ -0,0 +1,85 @@
++/* fb_present_sdl.c: fullscreen as the game's menu sees it. */
++#include <SDL2/SDL.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++void xbox_FramebufferWindowStart(void);
++void xbox_FramebufferSetFullscreen(int on);
++int  xbox_FramebufferIsFullscreen(void);
++
++ptrdiff_t xbox_GetMemoryOffset(void) { return 0; }
++void xbox_FramebufferApplyGamma(uint32_t *px, size_t n) { (void)px; (void)n; }
++
++/* The window system: tells = 0 is gamescope, which shows every window full and never says so. */
++static volatile int tells, full, calls, turns;
++
++Uint32 SDL_GetWindowFlags(SDL_Window *w)
++{
++    (void)w;
++    turns++;                            /* the window thread asks at least once a turn */
++    return SDL_WINDOW_SHOWN | (tells && full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
++}
++
++int SDL_SetWindowFullscreen(SDL_Window *w, Uint32 flags)
++{
++    (void)w;
++    full = flags != 0;
++    calls++;
++    return 0;
++}
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++static void some_turns(void)
++{
++    int t = turns;
++    for (int i = 0; i < 500 && turns - t < 20; i++)
++        SDL_Delay(10);
++    if (turns - t < 20) { fprintf(stderr, "FAIL the window thread stopped\n"); exit(1); }
++}
++
++static void f11(void)
++{
++    SDL_Event e = {0};
++    e.type = SDL_KEYDOWN;
++    e.key.keysym.sym = SDLK_F11;
++    SDL_PushEvent(&e);
++    some_turns();
++}
++
++int main(void)
++{
++    setenv("SDL_VIDEODRIVER", "dummy", 1);
++    setenv("RECOMP_FB_WINDOW", "1", 1);
++    setenv("RECOMP_FULLSCREEN", "1", 1);
++    xbox_FramebufferWindowStart();
++    some_turns();
++    CHECK(xbox_FramebufferIsFullscreen() == 1);         /* started so */
++    xbox_FramebufferSetFullscreen(0);
++    some_turns();
++    CHECK(xbox_FramebufferIsFullscreen() == 0);
++    xbox_FramebufferSetFullscreen(1);
++    CHECK(xbox_FramebufferIsFullscreen() == 1);         /* before the window thread has done it */
++    some_turns();
++    CHECK(xbox_FramebufferIsFullscreen() == 1);         /* and after */
++    CHECK(calls <= 2);                                  /* not asked again every turn */
++
++    tells = 1;                                          /* a desktop */
++    xbox_FramebufferSetFullscreen(0);
++    some_turns();
++    CHECK(!full && xbox_FramebufferIsFullscreen() == 0);
++    f11();
++    CHECK(full && xbox_FramebufferIsFullscreen() == 1);
++    f11();
++    CHECK(!full && xbox_FramebufferIsFullscreen() == 0);
++    f11();
++    full = 0;                                           /* left through the desktop's own menu */
++    f11();
++    CHECK(full && xbox_FramebufferIsFullscreen() == 1); /* one press is enough */
++    if (!fails)
++        printf("fb_fullscreen: all checks passed\n");
++    return fails != 0;
++}
 diff --git i/tests/kernel_bridge/README.md w/tests/kernel_bridge/README.md
 index 8d73d55..e3e6ce5 100644
 --- i/tests/kernel_bridge/README.md
