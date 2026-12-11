@@ -414,7 +414,7 @@ index 258048c..cc44e76 100644
      qemu_thread_create(&d->apu_thread, "mcpx.apu_thread",
                         mcpx_apu_frame_thread, d, QEMU_THREAD_JOINABLE);
 diff --git i/src/apu/apu_dsp.c w/src/apu/apu_dsp.c
-index 7156be9..622dbb0 100644
+index 7156be9..5f4faaa 100644
 --- i/src/apu/apu_dsp.c
 +++ w/src/apu/apu_dsp.c
 @@ -23,8 +23,13 @@
@@ -431,16 +431,49 @@ index 7156be9..622dbb0 100644
  #include <stdlib.h>
  #include <string.h>
  
-@@ -103,7 +108,7 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
+@@ -94,6 +99,30 @@ static int mcpx_apu_mixdown_all(void)
+     return on;
+ }
+ 
++/* RECOMP_APU_DSP_ALIVE=<addr>: guest address of DirectSound's pointer to the
++ * word its DSP program keeps at 0xCCCCCC as a sign of life. DirectSoundDoWork
++ * reads it, and on anything else loads both DSPs again: 10 ms of
++ * KeStallExecutionProcessor under DirectSound's lock, on every call. SSX On
++ * Tour's own mixer thread then waited for that lock and refilled its 50 ms ring
++ * too late, heard as clicks. The address is the title's, as for the doorbell. */
++static void dsp_alive_poll(void)
++{
++    static uint32_t ptr_va;
++    static int on = -1;
++    uint32_t va, *word;
++
++    if (on < 0) {
++        const char *e = getenv("RECOMP_APU_DSP_ALIVE");
++        ptr_va = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
++        on = ptr_va != 0;
++    }
++    if (!on || !(va = *(uint32_t *)XBOX_HOST(ptr_va)))
++        return;                         /* zero until the title makes its device */
++    word = (uint32_t *)XBOX_HOST(va);
++    if (*word != 0xCCCCCC)
++        *word = 0xCCCCCC;
++}
++
+ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
+ {
+     int i;
+@@ -102,8 +131,9 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
+         dsp_ack_init();
      if (!d->ram_ptr)
          return;
++    dsp_alive_poll();
      for (i = 0; i < s_dsp_ack_count; i++) {
 -        uint32_t *slot = (uint32_t *)(d->ram_ptr + s_dsp_ack[i]);
 +        uint32_t *slot = (uint32_t *)(XBOX_HOST(s_dsp_ack[i]));
          if (*slot) {
              static int shown[APU_DSP_ACK_MAX];
              if (shown[i]++ < 3)
-@@ -157,7 +162,34 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
+@@ -157,7 +187,34 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
  
      int off = (d->ep_frame_div % 8) * NUM_SAMPLES_PER_FRAME;
  
@@ -475,7 +508,7 @@ index 7156be9..622dbb0 100644
          for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
              /* Bins 2..31 used to be computed and then dropped on the floor.
               * On hardware the GP and EP mix the submixes down; here they are
-@@ -188,9 +220,32 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
+@@ -188,9 +245,32 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
               * mixdown that stops discarding audio. */
              float left, right;
              if (mcpx_apu_mixdown_all()) {
@@ -14350,6 +14383,84 @@ index 0000000..9d18c40
 +    if (!fails)
 +        printf("apu_clock: all checks passed\n");
 +    return fails != 0;
++}
+diff --git i/tests/apu_dsp_alive/CMakeLists.txt w/tests/apu_dsp_alive/CMakeLists.txt
+new file mode 100644
+index 0000000..83a4d4a
+--- /dev/null
++++ w/tests/apu_dsp_alive/CMakeLists.txt
+@@ -0,0 +1,13 @@
++cmake_minimum_required(VERSION 3.20)
++project(apu_dsp_alive_test C)
++set(CMAKE_C_STANDARD 11)
++add_subdirectory(../.. runtime)
++add_executable(apu_dsp_alive_test test_main.c)
++target_include_directories(apu_dsp_alive_test PRIVATE ../../src ../../src/apu)
++target_link_libraries(apu_dsp_alive_test PRIVATE xboxrecomp)
++enable_testing()
++# Two processes: the option is read once. The second checks that a title that
++# does not ask for it keeps its memory as it was.
++add_test(NAME apu_dsp_alive_on COMMAND apu_dsp_alive_test 1)
++set_tests_properties(apu_dsp_alive_on PROPERTIES ENVIRONMENT "RECOMP_APU_DSP_ALIVE=0x100")
++add_test(NAME apu_dsp_alive_off COMMAND apu_dsp_alive_test 0)
+diff --git i/tests/apu_dsp_alive/test_main.c w/tests/apu_dsp_alive/test_main.c
+new file mode 100644
+index 0000000..af10e4b
+--- /dev/null
++++ w/tests/apu_dsp_alive/test_main.c
+@@ -0,0 +1,53 @@
++/* RECOMP_APU_DSP_ALIVE=<address of a pointer>: the word it points at holds the
++ * DSP's sign of life, which DirectSoundDoWork looks for (apu_dsp.c). */
++#include "apu_state.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++
++/* The runtime links against the title's dispatch; nothing here calls it. */
++void *recomp_lookup(unsigned long address) { (void)address; abort(); }
++void *recomp_lookup_manual(unsigned long address) { (void)address; abort(); }
++
++extern ptrdiff_t g_xbox_mem_offset;
++
++#define PTR_VA  0x100                   /* as given in CMakeLists.txt */
++#define WORD_VA 0x200
++static uint32_t s_guest[0x400 / 4];
++static int s_fails;
++
++static void check(const char *what, uint32_t va, uint32_t want)
++{
++    if (s_guest[va / 4] != want) {
++        fprintf(stderr, "FAIL %s: %08X at 0x%X, expected %08X\n", what, s_guest[va / 4], va, want);
++        s_fails++;
++    }
++}
++
++int main(int argc, char **argv)
++{
++    const uint32_t alive = argc > 1 && atoi(argv[1]) ? 0xCCCCCC : 0;
++    MCPXAPUState *d = (MCPXAPUState *)calloc(1, sizeof(*d));
++    if (!d) { fprintf(stderr, "out of memory\n"); return 2; }
++    g_xbox_mem_offset = (ptrdiff_t)s_guest;
++    d->ram_ptr = (uint8_t *)s_guest;
++
++    mcpx_apu_dsp_ack_poll(d);           /* the title has not made its device yet */
++    check("no pointer yet", 0, 0);
++
++    s_guest[PTR_VA / 4] = WORD_VA;
++    mcpx_apu_dsp_ack_poll(d);
++    check("sign of life", WORD_VA, alive);
++    check("the word before", WORD_VA - 4, 0);
++    check("the word after", WORD_VA + 4, 0);
++    check("the pointer", PTR_VA, WORD_VA);
++
++    s_guest[WORD_VA / 4] = 0;           /* the title loaded the DSP again */
++    mcpx_apu_dsp_ack_poll(d);
++    check("after a restart", WORD_VA, alive);
++
++    free(d);
++    if (!s_fails)
++        printf("apu_dsp_alive: all checks passed\n");
++    return s_fails != 0;
 +}
 diff --git i/tests/fb_fullscreen/CMakeLists.txt w/tests/fb_fullscreen/CMakeLists.txt
 new file mode 100644
