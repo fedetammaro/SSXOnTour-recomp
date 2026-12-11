@@ -4980,10 +4980,10 @@ index 1ad4fff..ee0dbc3 100644
 +}
 diff --git i/src/kernel/kernel_mods.c w/src/kernel/kernel_mods.c
 new file mode 100644
-index 0000000..81443de
+index 0000000..4128053
 --- /dev/null
 +++ w/src/kernel/kernel_mods.c
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,134 @@
 +/* Asset mods: whole-file overrides of the game folder (kernel_mods.h). */
 +#include "kernel_mods.h"
 +
@@ -5088,7 +5088,7 @@ index 0000000..81443de
 +
 +int xbox_mods_lookup(const char *rel, char *out, size_t out_size, int (*exists)(char *path))
 +{
-+    int i;
++    int i, at;
 +    if (!rel || !*rel || strstr(rel, ".."))
 +        return 0;
 +    while (*rel == '/')
@@ -5104,19 +5104,26 @@ index 0000000..81443de
 +    if (!s_count)
 +        return 0;
 +    for (i = s_count - 1; i >= 0; i--) {
-+        if ((size_t)snprintf(out, out_size, "%s/%s/%s", s_dir, s_names[i], rel) >= out_size)
-+            continue;
-+        if (exists(out))
-+            return i + 1;
++        /* An archive member ("x.viv|data/y"): the name with '@' first, then as the game asks. */
++        for (at = strchr(rel, '|') != NULL; at >= 0; at--) {
++            char *p;
++            if ((size_t)snprintf(out, out_size, "%s/%s/%s", s_dir, s_names[i], rel) >= out_size)
++                break;
++            for (p = out + strlen(out) - strlen(rel); at && *p; p++)
++                if (*p == '|')
++                    *p = '@';
++            if (exists(out))
++                return i + 1;
++        }
 +    }
 +    return 0;
 +}
 diff --git i/src/kernel/kernel_mods.h w/src/kernel/kernel_mods.h
 new file mode 100644
-index 0000000..87483f7
+index 0000000..a33caaa
 --- /dev/null
 +++ w/src/kernel/kernel_mods.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,42 @@
 +/*
 + * Asset mods: whole-file overrides of the game folder.
 + *
@@ -5124,6 +5131,10 @@ index 0000000..87483f7
 + * (blank lines and lines starting with '#' are skipped); a later line wins
 + * over an earlier one. Each mod folder mirrors the game folder, so
 + * mods/<name>/data/x.big replaces game/data/x.big. Mods are only read.
++ *
++ * A title may ask for an archive's member as "x.viv|data/y.big". A mod names
++ * it "x.viv@data/y.big": exFAT, FAT32 and NTFS refuse '|' in a name, so a mod
++ * copied through one of them would lose the file. A '|' name is found too.
 + */
 +#ifndef XBOX_KERNEL_MODS_H
 +#define XBOX_KERNEL_MODS_H
@@ -10768,7 +10779,7 @@ index 0000000..165eab0
 +    return s_lut_serial;
 +}
 diff --git i/src/video/fb_present.c w/src/video/fb_present.c
-index 08bae4b..f12235a 100644
+index 08bae4b..e2c9398 100644
 --- i/src/video/fb_present.c
 +++ w/src/video/fb_present.c
 @@ -15,12 +15,15 @@
@@ -10971,7 +10982,7 @@ index 08bae4b..f12235a 100644
  }
  
  int xbox_FramebufferKeyDown(int vk)
-@@ -140,18 +295,195 @@ int xbox_FramebufferKeyDown(int vk)
+@@ -140,18 +295,218 @@ int xbox_FramebufferKeyDown(int vk)
      return s_key_down[vk] != 0;
  }
  
@@ -10985,12 +10996,27 @@ index 08bae4b..f12235a 100644
 +/* Alt+Enter / F11: borderless fullscreen on the window's monitor, and back.
 + * (DXGI's own Alt+Enter, exclusive mode at the frame's 640x480, is off --
 + * gpu_present.c; the presenter letterboxes to any size.) */
-+static void fb_toggle_fullscreen(HWND h)
++static volatile LONG s_fullscreen, s_fullscreen_want = -1;  /* what the window is; what was asked for, -1 = nothing */
++
++/* Any thread; the window thread does it. */
++void xbox_FramebufferSetFullscreen(int on)
 +{
-+    static int full;
++    InterlockedExchange(&s_fullscreen_want, on != 0);
++}
++
++int xbox_FramebufferIsFullscreen(void)
++{
++    LONG want = s_fullscreen_want;
++    return (int)(want >= 0 ? want : s_fullscreen);
++}
++
++static void fb_set_fullscreen(HWND h, int on)
++{
 +    static RECT saved;
 +    static LONG_PTR saved_style;
-+    if (!full) {
++    if (on == s_fullscreen)
++        return;
++    if (on) {
 +        MONITORINFO mi;
 +        mi.cbSize = sizeof mi;
 +        if (!GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
@@ -11001,14 +11027,22 @@ index 08bae4b..f12235a 100644
 +        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
 +                     mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
 +                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-+        full = 1;
 +    } else {
 +        SetWindowLongPtrA(h, GWL_STYLE, saved_style);
 +        SetWindowPos(h, NULL, saved.left, saved.top, saved.right - saved.left,
 +                     saved.bottom - saved.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
-+        full = 0;
 +    }
-+    fprintf(stderr, "[FBWIN] fullscreen %s\n", full ? "on" : "off");
++    InterlockedExchange(&s_fullscreen, on);
++    fprintf(stderr, "[FBWIN] fullscreen %s\n", on ? "on" : "off");
++}
++
++static void fb_fullscreen_poll(HWND h)
++{
++    LONG want = s_fullscreen_want;
++    if (want < 0)
++        return;
++    fb_set_fullscreen(h, (int)want);
++    InterlockedCompareExchange(&s_fullscreen_want, -1, want);   /* done, unless asked again meanwhile */
 +}
 +
 +/* FPS overlay (F3, or RECOMP_FPS_OVERLAY=1 to start with it on): drawn
@@ -11129,7 +11163,7 @@ index 08bae4b..f12235a 100644
  {
 +    if ((m == WM_SYSKEYDOWN && w == VK_RETURN && (l & (1 << 29)) && !(l & (1 << 30)))
 +        || (m == WM_KEYDOWN && w == VK_F11 && !(l & (1 << 30)))) {
-+        fb_toggle_fullscreen(h);
++        xbox_FramebufferSetFullscreen(!xbox_FramebufferIsFullscreen());
 +        return 0;                       /* not an Enter for the game */
 +    }
 +    if (m == WM_KEYDOWN && w == VK_F3 && !(l & (1 << 30))) {
@@ -11168,7 +11202,7 @@ index 08bae4b..f12235a 100644
          /* RECOMP_KEY_TRACE: each key as it arrives, edge-triggered.
           *
           * The obvious diagnostic -- sampling which keys are held, once a
-@@ -179,7 +511,12 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -179,7 +534,12 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      /* Alt-tabbing away with a key held would leave it held for ever. */
      case WM_KILLFOCUS:
          memset((void *)s_key_down, 0, sizeof s_key_down);
@@ -11181,7 +11215,7 @@ index 08bae4b..f12235a 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -217,32 +554,55 @@ static void fb_convert(const uint8_t *src, uint32_t bpp)
+@@ -217,32 +577,55 @@ static void fb_convert(const uint8_t *src, uint32_t bpp)
   * A black window is ambiguous: it means either that the read path is wrong or
   * that the title really did render black. Dumping the same converted pixels
   * the window draws settles which, and does it without a screenshot. */
@@ -11245,7 +11279,7 @@ index 08bae4b..f12235a 100644
              line[x * 3 + 0] = (uint8_t)(src[x] & 0xFF);
              line[x * 3 + 1] = (uint8_t)((src[x] >> 8) & 0xFF);
              line[x * 3 + 2] = (uint8_t)((src[x] >> 16) & 0xFF);
-@@ -250,12 +610,157 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -250,12 +633,157 @@ int xbox_FramebufferDumpBmp(const char *path)
          fwrite(line, 1, row, f);
      }
      free(line);
@@ -11405,7 +11439,7 @@ index 08bae4b..f12235a 100644
  static DWORD WINAPI fb_thread(LPVOID unused)
  {
      HWND hwnd;
-@@ -274,18 +779,56 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -274,18 +802,56 @@ static DWORD WINAPI fb_thread(LPVOID unused)
          wc.lpszClassName = "XboxRecompFramebuffer";
          RegisterClassA(&wc);
      }
@@ -11464,12 +11498,12 @@ index 08bae4b..f12235a 100644
 +         * Alt+Enter still toggle) -- the launcher's "Fullscreen" box. */
 +        const char *fs = getenv("RECOMP_FULLSCREEN");
 +        if (fs && *fs && *fs != '0')
-+            fb_toggle_fullscreen(hwnd);
++            fb_set_fullscreen(hwnd, 1);
 +    }
  
      memset(&bi, 0, sizeof(bi));
      bi.bmiHeader.biSize        = sizeof(bi.bmiHeader);
-@@ -299,6 +842,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -299,6 +865,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
  
      fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
              s_fb_width, s_fb_height);
@@ -11480,11 +11514,12 @@ index 08bae4b..f12235a 100644
  
      while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
          MSG msg;
-@@ -306,7 +853,42 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -306,7 +876,43 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              TranslateMessage(&msg);
              DispatchMessageA(&msg);
          }
 -        if (s_present_idx >= 0 && s_rgb) {
++        fb_fullscreen_poll(hwnd);
 +        {
 +            RECT cr;
 +            if (!IsIconic(hwnd) && GetClientRect(hwnd, &cr)) {
@@ -11524,7 +11559,7 @@ index 08bae4b..f12235a 100644
              /* A finished frame, published by the flip. Copied into s_rgb so
               * the dump path and GDI see one consistent image even if the
               * next flip lands mid-blit. */
-@@ -314,19 +896,28 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -314,19 +920,28 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              if (s_present[idx])
                  memcpy(s_rgb, s_present[idx],
                         (size_t)s_fb_width * s_fb_height * 4);
@@ -11559,7 +11594,7 @@ index 08bae4b..f12235a 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -357,6 +948,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -357,6 +972,10 @@ static DWORD WINAPI fb_thread(LPVOID unused)
              if (now - t0 >= 1000) {
                  LONG f = s_flips;
                  wchar_t tb[128];
@@ -11570,7 +11605,7 @@ index 08bae4b..f12235a 100644
                  _snwprintf(tb, 127, L"%ls | FPS: %.1f | draws: %ld", s_title,
                             t0 ? (f - f0) * 1000.0 / (now - t0) : 0.0,
                             (long)s_frame_draws);
-@@ -365,9 +960,12 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -365,9 +984,12 @@ static DWORD WINAPI fb_thread(LPVOID unused)
                  t0 = now; f0 = f;
              }
          }
@@ -11584,7 +11619,7 @@ index 08bae4b..f12235a 100644
      ReleaseDC(hwnd, hdc);
      DestroyWindow(hwnd);
      free(s_rgb);
-@@ -390,11 +988,4 @@ void xbox_FramebufferWindowStart(void)
+@@ -390,11 +1012,4 @@ void xbox_FramebufferWindowStart(void)
          InterlockedExchange(&s_fb_running, 0);
  }
  
@@ -11598,10 +11633,10 @@ index 08bae4b..f12235a 100644
  #endif
 diff --git i/src/video/fb_present_sdl.c w/src/video/fb_present_sdl.c
 new file mode 100644
-index 0000000..ec90a39
+index 0000000..d109584
 --- /dev/null
 +++ w/src/video/fb_present_sdl.c
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,546 @@
 +/**
 + * POSIX counterpart of fb_present.c: show the guest framebuffer in an SDL2
 + * window. Same contract (RECOMP_FB_WINDOW, flip-time copy, BMP dump, snap
@@ -11927,15 +11962,36 @@ index 0000000..ec90a39
 +    s_dump_quiet = 0;
 +}
 +
-+/* Alt+Enter / F11: borderless fullscreen (the desktop's size), and back, as
-+ * fb_present.c does on Windows. */
-+static void fb_toggle_fullscreen(SDL_Window *win)
++/* Alt+Enter / F11 or xbox_FramebufferSetFullscreen: borderless fullscreen (the
++ * desktop's size), and back, as fb_present.c does on Windows. */
++static int s_fullscreen, s_fullscreen_new;     /* the last choice; 1 = the window thread has not done it yet */
++
++/* Any thread; the window thread does it. */
++void xbox_FramebufferSetFullscreen(int on)
 +{
-+    int on = !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP);
++    __atomic_store_n(&s_fullscreen, on != 0, __ATOMIC_RELAXED);
++    __atomic_store_n(&s_fullscreen_new, 1, __ATOMIC_RELEASE);
++}
++
++/* The choice, not SDL's window flag: gamescope (Steam's Game Mode) shows a
++ * window full and the flag can still say it is not. */
++int xbox_FramebufferIsFullscreen(void)
++{
++    return __atomic_load_n(&s_fullscreen, __ATOMIC_RELAXED);
++}
++
++static void fb_set_fullscreen(SDL_Window *win, int on)
++{
 +    if (SDL_SetWindowFullscreen(win, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0)
 +        fprintf(stderr, "[FBWIN] fullscreen %s failed: %s\n", on ? "on" : "off", SDL_GetError());
 +    else
 +        fprintf(stderr, "[FBWIN] fullscreen %s\n", on ? "on" : "off");
++}
++
++static void fb_fullscreen_poll(SDL_Window *win)
++{
++    if (__atomic_exchange_n(&s_fullscreen_new, 0, __ATOMIC_ACQUIRE))
++        fb_set_fullscreen(win, xbox_FramebufferIsFullscreen());
 +}
 +
 +static void *fb_thread(void *unused)
@@ -11959,8 +12015,10 @@ index 0000000..ec90a39
 +         * gamescope (Steam's Game Mode) a plain window keeps its 640x480. */
 +        const char *fs = getenv("RECOMP_FULLSCREEN");
 +        Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
-+        if (fs && *fs && *fs != '0')
++        if (fs && *fs && *fs != '0') {
 +            flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
++            __atomic_store_n(&s_fullscreen, 1, __ATOMIC_RELAXED);
++        }
 +        win = SDL_CreateWindow("Xbox Recomp - Framebuffer",
 +                               SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
 +                               (int)s_fb_width, (int)s_fb_height, flags);
@@ -11993,9 +12051,10 @@ index 0000000..ec90a39
 +            } else if (e.type == SDL_KEYDOWN &&
 +                       (e.key.keysym.sym == SDLK_F11 ||
 +                        (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
-+                /* Not passed to the game: Enter is Start. */
++                /* Not passed to the game: Enter is Start. The flag here: the
++                 * desktop may have changed the window since the last choice. */
 +                if (!e.key.repeat)
-+                    fb_toggle_fullscreen(win);
++                    xbox_FramebufferSetFullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP));
 +            } else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
 +                int vk = sdl_to_vk(e.key.keysym.sym);
 +                /* RECOMP_KEY_TRACE: each key as it arrives, as in fb_present.c,
@@ -12028,6 +12087,7 @@ index 0000000..ec90a39
 +                fprintf(stderr, "[FBWIN] window %dx%d\n", (int)e.window.data1, (int)e.window.data2);
 +            }
 +        }
++        fb_fullscreen_poll(win);
 +        if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) {
 +            int cw, ch;
 +            SDL_GetWindowSize(win, &cw, &ch);
@@ -12125,10 +12185,10 @@ index 0000000..ec90a39
 +#endif /* !_WIN32 */
 diff --git i/src/video/fb_present_web.c w/src/video/fb_present_web.c
 new file mode 100644
-index 0000000..4f2e829
+index 0000000..025dc02
 --- /dev/null
 +++ w/src/video/fb_present_web.c
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,277 @@
 +/**
 + * Browser counterpart of fb_present_sdl.c: the guest framebuffer for a page.
 + *
@@ -12171,6 +12231,10 @@ index 0000000..4f2e829
 +    *w = cw; *h = ch;
 +    return 1;
 +}
++
++/* The page's own button does fullscreen. */
++void xbox_FramebufferSetFullscreen(int on) { (void)on; }
++int xbox_FramebufferIsFullscreen(void) { return 0; }
 +
 +void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
 +{
@@ -14180,6 +14244,113 @@ index 8e9325e..c48a825 100644
  #define xmm0 g_xmm0
  #define xmm1 g_xmm1
  #define xmm2 g_xmm2
+diff --git i/tests/fb_fullscreen/CMakeLists.txt w/tests/fb_fullscreen/CMakeLists.txt
+new file mode 100644
+index 0000000..9c4eae2
+--- /dev/null
++++ w/tests/fb_fullscreen/CMakeLists.txt
+@@ -0,0 +1,10 @@
++cmake_minimum_required(VERSION 3.20)
++project(fb_fullscreen_test C)
++set(CMAKE_C_STANDARD 11)
++# fb_present_sdl.c alone, with the test's own SDL_GetWindowFlags and SDL_SetWindowFullscreen before SDL's.
++find_package(SDL2 REQUIRED)
++find_package(Threads REQUIRED)
++add_executable(fb_fullscreen_test test_main.c ../../src/video/fb_present_sdl.c)
++target_link_libraries(fb_fullscreen_test PRIVATE SDL2::SDL2 Threads::Threads)
++enable_testing()
++add_test(NAME fb_fullscreen_test COMMAND fb_fullscreen_test)
+diff --git i/tests/fb_fullscreen/test_main.c w/tests/fb_fullscreen/test_main.c
+new file mode 100644
+index 0000000..d70664d
+--- /dev/null
++++ w/tests/fb_fullscreen/test_main.c
+@@ -0,0 +1,85 @@
++/* fb_present_sdl.c: fullscreen as the game's menu sees it. */
++#include <SDL2/SDL.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++void xbox_FramebufferWindowStart(void);
++void xbox_FramebufferSetFullscreen(int on);
++int  xbox_FramebufferIsFullscreen(void);
++
++ptrdiff_t xbox_GetMemoryOffset(void) { return 0; }
++void xbox_FramebufferApplyGamma(uint32_t *px, size_t n) { (void)px; (void)n; }
++
++/* The window system: tells = 0 is gamescope, which shows every window full and never says so. */
++static volatile int tells, full, calls, turns;
++
++Uint32 SDL_GetWindowFlags(SDL_Window *w)
++{
++    (void)w;
++    turns++;                            /* the window thread asks at least once a turn */
++    return SDL_WINDOW_SHOWN | (tells && full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
++}
++
++int SDL_SetWindowFullscreen(SDL_Window *w, Uint32 flags)
++{
++    (void)w;
++    full = flags != 0;
++    calls++;
++    return 0;
++}
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++static void some_turns(void)
++{
++    int t = turns;
++    for (int i = 0; i < 500 && turns - t < 20; i++)
++        SDL_Delay(10);
++    if (turns - t < 20) { fprintf(stderr, "FAIL the window thread stopped\n"); exit(1); }
++}
++
++static void f11(void)
++{
++    SDL_Event e = {0};
++    e.type = SDL_KEYDOWN;
++    e.key.keysym.sym = SDLK_F11;
++    SDL_PushEvent(&e);
++    some_turns();
++}
++
++int main(void)
++{
++    setenv("SDL_VIDEODRIVER", "dummy", 1);
++    setenv("RECOMP_FB_WINDOW", "1", 1);
++    setenv("RECOMP_FULLSCREEN", "1", 1);
++    xbox_FramebufferWindowStart();
++    some_turns();
++    CHECK(xbox_FramebufferIsFullscreen() == 1);         /* started so */
++    xbox_FramebufferSetFullscreen(0);
++    some_turns();
++    CHECK(xbox_FramebufferIsFullscreen() == 0);
++    xbox_FramebufferSetFullscreen(1);
++    CHECK(xbox_FramebufferIsFullscreen() == 1);         /* before the window thread has done it */
++    some_turns();
++    CHECK(xbox_FramebufferIsFullscreen() == 1);         /* and after */
++    CHECK(calls <= 2);                                  /* not asked again every turn */
++
++    tells = 1;                                          /* a desktop */
++    xbox_FramebufferSetFullscreen(0);
++    some_turns();
++    CHECK(!full && xbox_FramebufferIsFullscreen() == 0);
++    f11();
++    CHECK(full && xbox_FramebufferIsFullscreen() == 1);
++    f11();
++    CHECK(!full && xbox_FramebufferIsFullscreen() == 0);
++    f11();
++    full = 0;                                           /* left through the desktop's own menu */
++    f11();
++    CHECK(full && xbox_FramebufferIsFullscreen() == 1); /* one press is enough */
++    if (!fails)
++        printf("fb_fullscreen: all checks passed\n");
++    return fails != 0;
++}
 diff --git i/tests/kernel_bridge/README.md w/tests/kernel_bridge/README.md
 index 8d73d55..e3e6ce5 100644
 --- i/tests/kernel_bridge/README.md
@@ -15495,10 +15666,10 @@ index 0000000..7262e70
 +add_test(NAME kernel_mods_test COMMAND kernel_mods_test)
 diff --git i/tests/kernel_mods/test_main.c w/tests/kernel_mods/test_main.c
 new file mode 100644
-index 0000000..ca11651
+index 0000000..86a08a7
 --- /dev/null
 +++ w/tests/kernel_mods/test_main.c
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,138 @@
 +/* kernel_mods: load order, name checks and lookup order. */
 +#include "kernel_mods.h"
 +
@@ -15564,6 +15735,16 @@ index 0000000..ca11651
 +    put("a/data/only_a.big", "a");
 +    put("b/data/both.big", "b");
 +    put("b/data/upper.big", "b");
++    /* An archive member: '@' for the '|' that exFAT, FAT32 and NTFS refuse in a name. */
++    dir("a/data/x.viv@data"); dir("b/data/x.viv@data");
++    put("a/data/x.viv@data/m.big", "a");
++    put("a/data/x.viv@data/both.big", "a");
++    put("b/data/x.viv@data/both.big", "b");
++#ifndef _WIN32
++    dir("a/data/x.viv|data"); dir("b/data/x.viv|data");
++    put("a/data/x.viv|data/old.big", "a");
++    put("b/data/x.viv|data/m.big", "b");
++#endif
 +    put("load-order.txt", "# comment\r\n\r\n  a  \r\n../escape\r\nx/y\r\nb\r\n");
 +
 +    CHECK(xbox_mods_init(root) == 2);
@@ -15580,6 +15761,16 @@ index 0000000..ca11651
 +    CHECK(xbox_mods_lookup("data/none.big", out, sizeof out, file_exists) == 0);
 +    CHECK(xbox_mods_lookup("data/../load-order.txt", out, sizeof out, file_exists) == 0);
 +    CHECK(xbox_mods_lookup("data/UPPER.BIG", out, sizeof out, lower_then_exists) == 2);
++
++    CHECK(xbox_mods_lookup("data/x.viv|data/both.big", out, sizeof out, file_exists) == 2);
++    CHECK(strstr(out, "/b/data/x.viv@data/both.big") != NULL);
++    CHECK(xbox_mods_lookup("data/x.viv|data/none.big", out, sizeof out, file_exists) == 0);
++#ifdef _WIN32
++    CHECK(xbox_mods_lookup("data/x.viv|data/m.big", out, sizeof out, file_exists) == 1);
++#else
++    CHECK(xbox_mods_lookup("data/x.viv|data/old.big", out, sizeof out, file_exists) == 1);   /* '|' still works */
++    CHECK(xbox_mods_lookup("data/x.viv|data/m.big", out, sizeof out, file_exists) == 2);     /* load order first */
++#endif
 +
 +    /* RECOMP_EMPTY_FILES: a match reads as the empty device, ahead of any
 +     * mod, and works with no mods enabled. */

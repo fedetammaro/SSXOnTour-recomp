@@ -69,6 +69,9 @@ set(GAME_SOURCES
     src/recomp_manual.c
     src/ssxot_overrides.c
     src/game_hooks.c
+    src/gfx_menu.c
+    src/gfx_rows.c
+    src/settings.c
     src/thread_dump.c
     src/mmio_posix.c
     src/web_platform.c
@@ -228,7 +231,7 @@ else()
     find_package(Fontconfig QUIET)
     if(TARGET SDL2::SDL2 AND TARGET SDL2_ttf::SDL2_ttf AND TARGET Fontconfig::Fontconfig)
         add_executable(ssx3_launcher src/launcher/launcher_sdl.c src/launcher/mods_list.c
-                       src/launcher/monitor_aspect.c)
+                       src/launcher/monitor_aspect.c src/settings.c)
         set_target_properties(ssx3_launcher PROPERTIES OUTPUT_NAME launcher)
         target_link_libraries(ssx3_launcher PRIVATE SDL2::SDL2 SDL2_ttf::SDL2_ttf
                               Fontconfig::Fontconfig)
@@ -242,6 +245,13 @@ else()
     # The launcher's "Auto" aspect ratio from the monitor's size (tests/monitor_aspect_test.c).
     add_executable(monitor_aspect_test tests/monitor_aspect_test.c src/launcher/monitor_aspect.c)
     add_test(NAME monitor_aspect_test COMMAND monitor_aspect_test)
+    # The settings shared by the launcher and the game, and launcher.ini (tests/settings_test.c).
+    add_executable(settings_test tests/settings_test.c src/settings.c)
+    add_test(NAME settings_test COMMAND settings_test)
+    # The rows of the in-game graphics pages (tests/gfx_menu_test.c).
+    add_executable(gfx_menu_test tests/gfx_menu_test.c src/gfx_rows.c src/settings.c src/log.c)
+    target_compile_definitions(gfx_menu_test PRIVATE SSX3_VULKAN=1)
+    add_test(NAME gfx_menu_test COMMAND gfx_menu_test)
     # The texture dump skips surfaces redrawn every frame (tests/hdtex_dump_test.c).
     add_executable(hdtex_dump_test tests/hdtex_dump_test.c src/vk/vkr_hdtex.c)
     add_test(NAME hdtex_dump_test COMMAND hdtex_dump_test)
@@ -256,6 +266,11 @@ else()
     if(Python3_FOUND)
         add_test(NAME shop_preview_mod_test
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/shop_preview_mod_test.py)
+        # Reading and editing menu movies (tools/apt.py).
+        add_test(NAME apt_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/apt_test.py)
+        # The in-game graphics pages, made from the game's Options screen.
+        add_test(NAME graphics_menu_mod_test
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/graphics_menu_mod_test.py)
     endif()
 endif()
 

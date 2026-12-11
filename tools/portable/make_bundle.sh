@@ -27,6 +27,7 @@ cp "$HERE/game/default.xbe" "$DEST/game/"
 
 echo "mods, keys"
 mkdir -p "$DEST/mods"
+menu_new=1; [ -d "$DEST/mods/graphics-menu" ] && menu_new=
 for m in "$HERE"/mods/*/; do
     [ -d "$m" ] && { rm -rf "$DEST/mods/$(basename "$m")"; cp -rL "$m" "$DEST/mods/"; }
 done
@@ -34,6 +35,16 @@ done
 python3 "$HERE/tools/shop_preview_mod.py" "$DEST/game" "$DEST/mods" || echo "shop-preview mod not made" >&2
 # A folder made before keeps its load order (the mods the player ticked).
 [ -f "$HERE/mods/load-order.txt" ] && [ ! -f "$DEST/mods/load-order.txt" ] && cp "$HERE/mods/load-order.txt" "$DEST/mods/"
+# The in-game graphics menu, made from these game files. Turned on the first time; after that the player's choice stays.
+if python3 "$HERE/tools/graphics_menu_mod.py" "$DEST/game" "$DEST/mods"; then
+    order="$DEST/mods/load-order.txt"
+    if [ -n "$menu_new" ] && ! grep -qxF graphics-menu "$order" 2>/dev/null; then
+        [ -s "$order" ] && [ -n "$(tail -c1 "$order")" ] && echo >> "$order"    # its last line had no end
+        echo graphics-menu >> "$order"
+    fi
+else
+    echo "graphics-menu mod not made" >&2
+fi
 cp "$HERE/keys.example.ini" "$DEST/"
 [ -f "$HERE/keys.ini" ] && cp "$HERE/keys.ini" "$DEST/"
 # The launcher's settings, without the game folder path: it then finds game/ itself.
@@ -103,6 +114,7 @@ Start it one of these ways:
                            chose. Works with only a controller: use this one in Steam.
   SSX On Tour Settings.sh  the settings window (resolution, Ink & Color, mods,
                            controllers); its Play button starts the game.
+                           The graphics settings are also in the game: Options > GRAPHICS.
   Play and collect textures.sh
                            as Play, and saves each texture the game shows to
                            texdump/, for making the upscaled packs cover more.

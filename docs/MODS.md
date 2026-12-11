@@ -21,6 +21,9 @@ mods/
   if an enabled mod has it, else the game's own. Names match without regard to case. SSX 3 does not write to its
   game folder, so mod files are only read; the layer itself does not block a write.
   The SSX modding community's tools (for example SSXModding/SSXTools) read and write SSX 3's formats.
+- **Files inside an archive**: the game asks for some as `screens.viv|data/...`. Name the mod's file with `@` for the
+  `|`: `data/fe/screens/screens.viv@data/...`. exFAT, FAT32 and NTFS refuse `|` in a name, so a mod copied on a USB
+  stick or SD card lost those files. A name with `|` still works where the disk allows it.
 - **Textures**: a texture key is the hash of the original texture's pixels. `RECOMP_TEX_DUMP=<dir>` writes every
   texture the game decodes as `<key>_<w>x<h>_f<format>.tga`, so you can find the key of the one you want to change.
   A surface redrawn every frame is written for its first 8 frames only: from an address's 9th new set of pixels, each
@@ -57,7 +60,7 @@ as shipped. **Verified** (headless on save copies, mod on and off, 2026-10-27: H
 Shaved, Dyed, B restores the mohawk; Boots shows its first boots; money unchanged; leaving and coming back shows
 the equipped look; `tests/shop_preview_mod_test.py`).
 - The game opens `screens.viv|<member>` as a loose file before the archive, so a mod file at
-  `data/fe/screens/screens.viv|data/fe/screens/ssx/fe/shops/<shop>.big` replaces that member. **Verified** (the
+  `data/fe/screens/screens.viv@data/fe/screens/ssx/fe/shops/<shop>.big` replaces that member. **Verified** (the
   kernel log's "asset mod shop-preview replaces ...", and the patched screen ran).
 - The shop screens are EA APT: RefPack-compressed, Flash-like bytecode with a constant pool. The loader relocates
   each code stream in order, so a patch is made in place, the same size: here the input handler's dead debug branch
@@ -69,3 +72,24 @@ the equipped look; `tests/shop_preview_mod_test.py`).
 - The tool builds the mod beside the old one and swaps it in whole; a run that makes nothing (no shop matched,
   an unreadable archive) leaves no mod, so no screen made from other game files stays live. **Verified**
   (`tests/shop_preview_mod_test.py`, which fails on the tool before this).
+
+## Graphics menu
+
+`tools/graphics_menu_mod.py GAME_DIR MODS_DIR` makes `graphics-menu` from your own `screens.viv`. On, the game's
+Options menu ends with GRAPHICS, a page with resolution, aspect ratio, fullscreen, HUD at the edges, anti-aliasing and
+texture filter; its last row, EFFECTS, opens a page with CRT, Ink & Color and its three strengths. Left and Right step
+a value and stop at its ends, A steps and wraps round. Off, the game plays as shipped. The portable folder
+(`tools/portable/make_bundle.sh`) turns it on the first time it is made; after that your choice stays.
+**Verified** (headless, 2026-12-10: every row stepped, all values back after a new start from the launcher, the five
+shipped entries as before; `tests/graphics_menu_mod_test.py`, `tests/gfx_menu_test.c`).
+- The mod holds three screens: Options with one more entry, and two copies of it for the pages. The tool knows the
+  Options screen by its SHA-256 and refuses any other; as with the shop preview, a failed run leaves no mod.
+- The pages hold no settings. They call three functions that the port adds to the menus' `Options` object
+  (`src/gfx_menu.c`): `GfxState(page)` gives the rows' texts, `GfxStep(page, row, how)` changes one, `GfxSave()` writes
+  `launcher.ini`. The rows and their limits are in `src/gfx_rows.c`; a value the graphics card does not support is
+  skipped.
+- The renderer takes a change between two frames, about 50 ms after the last step (`src/live_settings.h`). One it
+  refuses goes back to the old value and is not saved.
+- Started without the launcher (no `RECOMP_SETTINGS_INI`), changes last until the game ends; the log says so.
+- `tools/apt.py` reads and edits the menu movies. The loader rewrites records in place, so nothing may be shared
+  between two users; `Movie.check()` looks for that.

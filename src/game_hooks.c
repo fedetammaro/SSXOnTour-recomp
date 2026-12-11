@@ -31,6 +31,22 @@ void ssx3_SetAspect(float a)
     s_aspect = a > 4.0f / 3.0f + 0.01f ? a : 4.0f / 3.0f;
 }
 
+/* RECOMP_WIDESCREEN's value as width / height: "auto" = auto_a, "W:H" = that,
+ * "1" = 16:9; 0 = no widescreen ("0", 4:3 or narrower, 8:1 or wider). */
+double ssx3_ParseAspect(const char *ws, double auto_a)
+{
+    double a = 0;
+    if (ws && !strcmp(ws, "auto")) {
+        a = auto_a;
+    } else if (ws && strchr(ws, ':')) {
+        double w = atof(ws), h = atof(strchr(ws, ':') + 1);
+        a = h > 0 ? w / h : 0;
+    } else if (ws && *ws && *ws != '0') {
+        a = 16.0 / 9.0;
+    }
+    return a > 4.0 / 3.0 + 0.01 && a < 8.0 ? a : 0;
+}
+
 /* SSX On Tour's game state (docs/BRINGUP.md, found by diffing .data
  * snapshots with tools/snap_data.py):
  *  - 0x0036E71C: 1 while an event runs, from the briefing to the loading

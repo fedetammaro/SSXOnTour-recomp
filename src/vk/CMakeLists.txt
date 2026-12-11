@@ -76,3 +76,12 @@ target_link_libraries(vkr PUBLIC Vulkan::Vulkan)
 add_executable(vkr_selftest vkr_selftest.c)
 target_link_libraries(vkr_selftest PRIVATE vkr)
 target_sources(vkr_selftest PRIVATE ../log.c)   # vkr.c logs through log_msg
+
+if(UNIX)
+    # Settings changed while running (vkr_apply); 77 = no Vulkan device here.
+    add_executable(vkr_settings_test vkr_settings_test.c ../log.c)
+    target_link_libraries(vkr_settings_test PRIVATE vkr ${CMAKE_DL_LIBS})
+    enable_testing()
+    add_test(NAME vkr_settings_test COMMAND vkr_settings_test)
+    set_tests_properties(vkr_settings_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()

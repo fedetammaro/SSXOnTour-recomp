@@ -32,6 +32,7 @@
 #include <SDL_ttf.h>
 #include "mods_list.h"
 #include "monitor_aspect.h"
+#include "../settings.h"
 #include <fontconfig/fontconfig.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -53,29 +54,6 @@ extern char **environ;
 #define XBE_ENTRY_KEY_DEBUG  0x94859D4Bu
 #define WIN_W      560
 
-typedef struct { const char *label, *value; } Choice;
-
-static const Choice k_res[] = {
-    {"Auto (your monitor's height)", ""},
-    {"480p (original, sharp pixels)", "480"},
-    {"720p", "720"},
-    {"1080p", "1080"},
-    {"1440p", "1440"},
-    {"2160p (4K)", "2160"},
-};
-static const Choice k_aspect[] = {
-    {"Auto (follows the window)", "auto"},
-    {"16:9", "16:9"},
-    {"21:9", "21:9"},
-    {"32:9", "32:9"},
-    {"4:3 (original)", "0"},
-};
-static const Choice k_aniso[] = {
-    {"Trilinear", "0"},
-    {"4x anisotropic", "4"},
-    {"8x anisotropic", "8"},
-    {"16x anisotropic (sharpest)", "16"},
-};
 static const Choice k_loglevel[] = {
     {"Errors only", "error"},
     {"Warnings and errors", "warn"},
@@ -83,109 +61,32 @@ static const Choice k_loglevel[] = {
     {"Detailed (for bug reports)", "debug"},
     {"Everything (large logs)", "trace"},
 };
-static const Choice k_pct[] = {
-    {"Off (0 %)", "0"},
-    {"25 %", "25"},
-    {"50 %", "50"},
-    {"75 %", "75"},
-    {"100 %", "100"},
-};
-static const Choice k_msaa[] = {
-    {"Off", "0"},
-    {"2x MSAA", "2"},
-    {"4x MSAA (smooth edges)", "4"},
-    {"8x MSAA", "8"},
-};
 
 #define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 /* ---- settings: launcher.ini ---------------------------------------------- */
 
-typedef struct { char key[64], val[PATH_MAX]; } IniEntry;
-
-static IniEntry s_ini_kv[64];
-static int s_ini_n;
 static char s_dir[PATH_MAX];        /* the launcher's folder */
 static char s_ini[PATH_MAX];
 
-static void ini_load(void)
-{
-    char line[PATH_MAX + 80];
-    int in_section = 0;
-    FILE *f = fopen(s_ini, "r");
-    if (!f)
-        return;
-    while (fgets(line, sizeof line, f) && s_ini_n < N(s_ini_kv)) {
-        char *eq, *end;
-        line[strcspn(line, "\r\n")] = 0;
-        if (line[0] == '[') {
-            in_section = !strncasecmp(line, "[launcher]", 10);
-            continue;
-        }
-        if (!in_section || !(eq = strchr(line, '=')))
-            continue;
-        *eq = 0;
-        for (end = eq; end > line && (end[-1] == ' ' || end[-1] == '\t'); end--)
-            end[-1] = 0;
-        snprintf(s_ini_kv[s_ini_n].key, sizeof s_ini_kv[0].key, "%s", line);
-        snprintf(s_ini_kv[s_ini_n].val, sizeof s_ini_kv[0].val, "%s", eq + 1);
-        s_ini_n++;
-    }
-    fclose(f);
-}
-
-static const char *ini_get(const char *key)
-{
-    for (int i = 0; i < s_ini_n; i++)
-        if (!strcasecmp(s_ini_kv[i].key, key))
-            return s_ini_kv[i].val;
-    return NULL;
-}
-
 static int ini_int(const char *key, int def)
 {
-    const char *v = ini_get(key);
+    const char *v = settings_text(key);
     return v && *v ? atoi(v) : def;
-}
-
-static void ini_set(const char *key, const char *val)
-{
-    int i;
-    for (i = 0; i < s_ini_n; i++)
-        if (!strcasecmp(s_ini_kv[i].key, key))
-            break;
-    if (i == s_ini_n) {
-        if (s_ini_n == N(s_ini_kv))
-            return;
-        snprintf(s_ini_kv[s_ini_n++].key, sizeof s_ini_kv[0].key, "%s", key);
-    }
-    snprintf(s_ini_kv[i].val, sizeof s_ini_kv[0].val, "%s", val);
 }
 
 static void ini_set_int(const char *key, int v)
 {
     char b[16];
     snprintf(b, sizeof b, "%d", v);
-    ini_set(key, b);
-}
-
-static void ini_save(void)
-{
-    FILE *f = fopen(s_ini, "w");
-    if (!f)
-        return;
-    fprintf(f, "[launcher]\n");
-    for (int i = 0; i < s_ini_n; i++)
-        fprintf(f, "%s=%s\n", s_ini_kv[i].key, s_ini_kv[i].val);
-    fclose(f);
+    settings_set_text(key, b);
 }
 
 /* ---- the form's state ---------------------------------------------------- */
 
 static char s_path[PATH_MAX];
-static int s_res, s_aspect, s_msaa, s_aniso, s_hud_edges = 1, s_fullscreen = 1;
-static int s_crt, s_skipintro;
-static int s_ink, s_ink_color = 4, s_ink_sharpen = 4, s_ink_lines = 4;   /* Ink & Color; k_pct indices */
+static int s_set[SET_COUNT];         /* the display rows: choice numbers (settings.h) */
+static int s_skipintro;
 static int s_loglevel = 2;
 static int s_game_ok;
 static char s_status[512];
@@ -313,7 +214,7 @@ static void update_status(void)
 
 static void load_settings(void)
 {
-    const char *dir = ini_get("game_dir");
+    const char *dir = settings_text("game_dir");
     if (dir && *dir) {
         snprintf(s_path, sizeof s_path, "%s", dir);
     } else {
@@ -330,39 +231,22 @@ static void load_settings(void)
             }
         }
     }
-    s_res = ini_int("resolution", 0);
-    s_aspect = ini_int("aspect", 0);
-    s_hud_edges = ini_int("hud_edges", 1);
-    s_fullscreen = ini_int("fullscreen", 1);
-    s_msaa = ini_int("msaa", 2);
-    s_aniso = ini_int("aniso", 3);
-    s_crt = ini_int("crt", 0);
+    for (int i = 0; i < SET_COUNT; i++)
+        s_set[i] = settings_get((SettingId)i);
     s_skipintro = ini_int("skip_intro", 1);
-    s_ink = ini_int("ink", 0);
-    s_ink_color = ini_int("ink_color", 4);
-    s_ink_sharpen = ini_int("ink_sharpen", 4);
-    s_ink_lines = ini_int("ink_lines", 4);
     s_loglevel = ini_int("log_level", 2);
     update_status();
 }
 
 static void save_settings(void)
 {
-    ini_set("game_dir", s_path);
-    ini_set_int("resolution", s_res);
-    ini_set_int("aspect", s_aspect);
-    ini_set_int("hud_edges", s_hud_edges);
-    ini_set_int("fullscreen", s_fullscreen);
-    ini_set_int("msaa", s_msaa);
-    ini_set_int("aniso", s_aniso);
-    ini_set_int("crt", s_crt);
+    settings_set_text("game_dir", s_path);
+    for (int i = 0; i < SET_COUNT; i++)
+        settings_set((SettingId)i, s_set[i]);
     ini_set_int("skip_intro", s_skipintro);
-    ini_set_int("ink", s_ink);
-    ini_set_int("ink_color", s_ink_color);
-    ini_set_int("ink_sharpen", s_ink_sharpen);
-    ini_set_int("ink_lines", s_ink_lines);
     ini_set_int("log_level", s_loglevel);
-    ini_save();
+    if (!settings_save())
+        fprintf(stderr, "launcher: the settings could not be saved to %s\n", s_ini);
 }
 
 /* ---- helpers that run other programs ----------------------------------- */
@@ -548,6 +432,9 @@ static const char *pick(const Choice *c, int n, int i)
     return i >= 0 && i < n ? c[i].value : NULL;
 }
 
+/* The RECOMP_* value of a display row. */
+static const char *chosen(SettingId id) { return settings_def(id)->choices[s_set[id]].value; }
+
 static SDL_Window *s_win;
 /* The window class the launcher gave itself through the environment, which
  * the game must not inherit: its window would then be "ssxot-launcher". */
@@ -632,25 +519,21 @@ static void play(void)
 
     env_set("RECOMP_GAME_DIR", s_path);
     env_set("RECOMP_KEYBOARD", "1");
-    if (s_res > 0) {
-        env_set("RECOMP_RES", pick(k_res, N(k_res), s_res));
-    } else if (have_dm && dm.h >= 480) {
-        snprintf(buf, sizeof buf, "%d", dm.h);
-        env_set("RECOMP_RES", buf);
-    } else {
-        env_set("RECOMP_RES", NULL);
-    }
-    env_set("RECOMP_WIDESCREEN", pick(k_aspect, N(k_aspect), s_aspect));
-    env_set("RECOMP_ASPECT", s_aspect == 0 && have_dm && monitor_aspect(dm.w, dm.h, buf, sizeof buf) ? buf : NULL);
-    env_set("RECOMP_HUD_EDGES", s_hud_edges ? NULL : "0");
-    env_set("RECOMP_FULLSCREEN", s_fullscreen ? "1" : NULL);
-    env_set("RECOMP_MSAA", pick(k_msaa, N(k_msaa), s_msaa));
-    env_set("RECOMP_ANISO", pick(k_aniso, N(k_aniso), s_aniso));
-    env_set("RECOMP_CRT", s_crt ? "1" : NULL);
-    env_set("RECOMP_INK", s_ink ? "1" : NULL);
-    env_set("RECOMP_INK_COLOR", s_ink ? pick(k_pct, N(k_pct), s_ink_color) : NULL);
-    env_set("RECOMP_INK_SHARPEN", s_ink ? pick(k_pct, N(k_pct), s_ink_sharpen) : NULL);
-    env_set("RECOMP_INK_LINES", s_ink ? pick(k_pct, N(k_pct), s_ink_lines) : NULL);
+    env_set("RECOMP_SETTINGS_INI", s_ini);      /* the game's own menu saves there */
+    snprintf(buf, sizeof buf, "%d", have_dm ? dm.h : 0);
+    env_set("RECOMP_RES_AUTO", have_dm && dm.h >= 480 ? buf : NULL);
+    env_set("RECOMP_RES", s_set[SET_RESOLUTION] > 0 ? chosen(SET_RESOLUTION) : getenv("RECOMP_RES_AUTO"));
+    env_set("RECOMP_WIDESCREEN", chosen(SET_ASPECT));
+    env_set("RECOMP_ASPECT",
+            s_set[SET_ASPECT] == 0 && have_dm && monitor_aspect(dm.w, dm.h, buf, sizeof buf) ? buf : NULL);
+    env_set("RECOMP_HUD_EDGES", s_set[SET_HUD_EDGES] ? NULL : "0");
+    env_set("RECOMP_FULLSCREEN", s_set[SET_FULLSCREEN] ? "1" : NULL);
+    env_set("RECOMP_MSAA", chosen(SET_MSAA));
+    env_set("RECOMP_ANISO", chosen(SET_ANISO));
+    env_set("RECOMP_CRT", s_set[SET_CRT] ? "1" : NULL);
+    env_set("RECOMP_INK", s_set[SET_INK] ? "1" : NULL);
+    for (int i = SET_INK_COLOR; i <= SET_INK_LINES; i++)
+        env_set(settings_def((SettingId)i)->env, s_set[SET_INK] ? chosen((SettingId)i) : NULL);
     env_set("RECOMP_SKIP_INTRO", s_skipintro ? "1" : "0");
     env_set("RECOMP_LOG_LEVEL", pick(k_loglevel, N(k_loglevel), s_loglevel));
     if (!getenv("RECOMP_USB_PADS")) {
@@ -951,13 +834,23 @@ static void row_label(const char *s, int x, int y, int h)
     text(s_font, s, x, y + (h - font_h(s_font)) / 2, C_TEXT, 0, 0);
 }
 
+/* A display row's list; auto_label (or NULL) replaces the first choice's text. */
+static void setting_combo(int id, int x, int y, int w, int h, SettingId set, const char *auto_label)
+{
+    static Choice items[SET_COUNT][8];              /* an open list is drawn later: keep it */
+    const SettingDef *d = settings_def(set);
+    memcpy(items[set], d->choices, (size_t)d->n * sizeof(Choice));
+    if (auto_label)
+        items[set][0].label = auto_label;
+    combo(id, x, y, w, h, items[set], d->n, &s_set[set]);
+}
+
 /* Lays out and draws the whole form; returns its height. Actions are taken
  * here as their widgets report clicks. */
 static int draw_form(int *want_play)
 {
     const int L = 20, CX = 160, CW = 300, RH = 26;
     static char auto_res[96], auto_aspect[96];
-    static Choice res[N(k_res)], aspect[N(k_aspect)];
     int y = 14, i;
     SDL_DisplayMode dm;
     int have_dm;
@@ -986,44 +879,40 @@ static int draw_form(int *want_play)
     if (have_dm)
         snprintf(auto_res, sizeof auto_res, "Auto (your monitor: %dp)", dm.h);
     else
-        snprintf(auto_res, sizeof auto_res, "%s", k_res[0].label);
-    memcpy(res, k_res, sizeof res);
-    res[0].label = auto_res;
+        snprintf(auto_res, sizeof auto_res, "%s", settings_def(SET_RESOLUTION)->choices[0].label);
     row_label("Resolution", L, y, RH);
-    combo(W_RES, CX, y, CW, RH, res, N(res), &s_res);
+    setting_combo(W_RES, CX, y, CW, RH, SET_RESOLUTION, auto_res);
     y += RH + 6;
     if (have_dm && monitor_aspect(dm.w, dm.h, auto_aspect, sizeof auto_aspect))
         snprintf(auto_aspect, sizeof auto_aspect, "Auto (your monitor: %dx%d)", dm.w, dm.h);
     else
-        snprintf(auto_aspect, sizeof auto_aspect, "%s", k_aspect[0].label);
-    memcpy(aspect, k_aspect, sizeof aspect);
-    aspect[0].label = auto_aspect;
+        snprintf(auto_aspect, sizeof auto_aspect, "%s", settings_def(SET_ASPECT)->choices[0].label);
     row_label("Aspect ratio", L, y, RH);
-    combo(W_ASPECT, CX, y, CW, RH, aspect, N(aspect), &s_aspect);
+    setting_combo(W_ASPECT, CX, y, CW, RH, SET_ASPECT, auto_aspect);
     y += RH + 6;
     row_label("Anti-aliasing", L, y, RH);
-    combo(W_MSAA, CX, y, CW, RH, k_msaa, N(k_msaa), &s_msaa);
+    setting_combo(W_MSAA, CX, y, CW, RH, SET_MSAA, NULL);
     y += RH + 6;
     row_label("Texture filtering", L, y, RH);
-    combo(W_ANISO, CX, y, CW, RH, k_aniso, N(k_aniso), &s_aniso);
+    setting_combo(W_ANISO, CX, y, CW, RH, SET_ANISO, NULL);
     y += RH + 10;
-    checkbox(L, y, 440, "Fullscreen (F11 or Alt+Enter switches in the game)", &s_fullscreen);
+    checkbox(L, y, 440, "Fullscreen (F11 or Alt+Enter switches in the game)", &s_set[SET_FULLSCREEN]);
     y += 24;
-    checkbox(L, y, 440, "HUD at the screen edges (widescreen)", &s_hud_edges);
+    checkbox(L, y, 440, "HUD at the screen edges (widescreen)", &s_set[SET_HUD_EDGES]);
     y += 24;
-    checkbox(L, y, 440, "CRT TV shader (needs a resolution above 480p)", &s_crt);
+    checkbox(L, y, 440, "CRT TV shader (needs a resolution above 480p)", &s_set[SET_CRT]);
     y += 24;
-    checkbox(L, y, 520, "Ink & Color: richer colours and black ink outlines (3D world only)", &s_ink);
+    checkbox(L, y, 520, "Ink & Color: richer colours and black ink outlines (3D world only)", &s_set[SET_INK]);
     y += 28;
-    if (s_ink) {
+    if (s_set[SET_INK]) {
         row_label("Color", L + 24, y, RH);
-        combo(W_INK_COLOR, CX, y, CW, RH, k_pct, N(k_pct), &s_ink_color);
+        setting_combo(W_INK_COLOR, CX, y, CW, RH, SET_INK_COLOR, NULL);
         y += RH + 6;
         row_label("Sharpen", L + 24, y, RH);
-        combo(W_INK_SHARPEN, CX, y, CW, RH, k_pct, N(k_pct), &s_ink_sharpen);
+        setting_combo(W_INK_SHARPEN, CX, y, CW, RH, SET_INK_SHARPEN, NULL);
         y += RH + 6;
         row_label("Ink lines", L + 24, y, RH);
-        combo(W_INK_LINES, CX, y, CW, RH, k_pct, N(k_pct), &s_ink_lines);
+        setting_combo(W_INK_LINES, CX, y, CW, RH, SET_INK_LINES, NULL);
         y += RH + 6;
     }
     y += 6;
@@ -1158,7 +1047,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "launcher: SDL_Init: %s\n", SDL_GetError());
             return 1;
         }
-        ini_load();
+        settings_load(s_ini);
         load_settings();
         mods_scan();                    /* play() saves the mod list: read it first */
         update_pads();
@@ -1202,7 +1091,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    ini_load();
+    settings_load(s_ini);
     load_settings();
     mods_scan();
     update_pads();

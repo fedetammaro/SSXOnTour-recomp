@@ -60,6 +60,8 @@ static void stats_tick(void)
 #include "vkr.h"
 #include "vkr_backend.h"
 #include "vkr_hdtex.h"
+#include "../live_settings.h"
+#include "../log.h"
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern void *xbox_GuestToHost(uint32_t va);   /* any mapped guest range (also the web build) */
@@ -69,7 +71,10 @@ extern int ssx3_InGame(void);
 extern int ssx3_InGameMenuUp(void);
 extern float ssx3_Aspect(void);
 extern void ssx3_SetAspect(float a);
+extern double ssx3_ParseAspect(const char *ws, double auto_a);
 extern int xbox_FramebufferClientSize(int *w, int *h);
+extern void xbox_FramebufferSetFullscreen(int on);
+extern int xbox_FramebufferIsFullscreen(void);
 
 _Static_assert(sizeof(VkrVertex) == sizeof(Nv2aVshOutput),
                "VkrVertex must mirror Nv2aVshOutput");
@@ -987,14 +992,15 @@ static double   s_hud_trace_t;
 /* The layout runs in widescreen in game; with a menu up its pieces are still
  * recorded (so the first frame after the menu closes knows its elements) but
  * nothing moves. */
+static int s_hud_edges = -1;                   /* -1: RECOMP_HUD_EDGES not read yet */
+
 static int hud_edges_on(void)
 {
-    static int on = -1;
-    if (on < 0) {
+    if (s_hud_edges < 0) {
         const char *e = getenv("RECOMP_HUD_EDGES");
-        on = !(e && *e == '0');
+        s_hud_edges = !(e && *e == '0');
     }
-    return on && ssx3_WidescreenNow();
+    return s_hud_edges && ssx3_WidescreenNow();
 }
 
 /* hud_place and hud_place_kept (vkr_hud.c) for this renderer's guest width,
@@ -2036,34 +2042,54 @@ static int be_clear(const Nv2aTarget *t, uint32_t flags, uint32_t argb, float de
     return 1;
 }
 
+/* Between frames: the target in a new shape; the camera (ssx3_Aspect) follows
+ * from the next frame on. */
+static int set_frame_aspect(float a)
+{
+    ssx3_SetAspect(a);
+    vkr_set_aspect(s_vk, ssx3_Aspect());
+    if (vkr_set_target(s_vk, s_w, s_h, (float)s_zmax))
+        return 1;
+    s_w = s_h = 0;                      /* rebuilt at the next draw */
+    return 0;
+}
+
+/* The window's shape, 4:3 to 8:1. 0 = no window yet, or minimised. */
+static int window_aspect(float *a, int *cw, int *ch)
+{
+    if (!xbox_FramebufferClientSize(cw, ch))
+        return 0;
+    *a = (float)*cw / (float)*ch;
+    if (*a < 4.0f / 3.0f) *a = 4.0f / 3.0f;
+    if (*a > 8.0f) *a = 8.0f;
+    return 1;
+}
+
+static int s_follow = -1;               /* follow_window: -1 = RECOMP_WIDESCREEN not read yet */
+
 /* RECOMP_WIDESCREEN=auto: the frame takes the window's shape. Checked at
  * flips (10/s); a new shape is applied once the window has kept it for
- * 250 ms (not on every step of a drag), by rebuilding the target between
- * frames, and the camera (ssx3_Aspect) follows from the next frame on.
+ * 250 ms (not on every step of a drag).
  * Narrower than 4:3 stays 4:3; wider than 8:1 stays 8:1. */
 static void follow_window(void)
 {
-    static int on = -1;
     static double t_check, t_seen;
     static float seen;
     double now;
     float a, cur;
     int cw, ch;
-    if (on < 0) {
+    if (s_follow < 0) {
         const char *e = getenv("RECOMP_WIDESCREEN");
-        on = e && !strcmp(e, "auto");
+        s_follow = e && !strcmp(e, "auto");
     }
-    if (!on || !s_w)
+    if (!s_follow || !s_w)
         return;
     now = now_ms();
     if (now - t_check < 100.0)
         return;
     t_check = now;
-    if (!xbox_FramebufferClientSize(&cw, &ch))
+    if (!window_aspect(&a, &cw, &ch))
         return;
-    a = (float)cw / (float)ch;
-    if (a < 4.0f / 3.0f) a = 4.0f / 3.0f;
-    if (a > 8.0f) a = 8.0f;
     cur = ssx3_Aspect();
     if (fabsf(a - cur) < cur * 0.01f) {
         seen = 0.0f;
@@ -2076,16 +2102,165 @@ static void follow_window(void)
     }
     if (now - t_seen < 250.0)
         return;
-    ssx3_SetAspect(a);
-    vkr_set_aspect(s_vk, ssx3_Aspect());
     seen = 0.0f;
-    if (!vkr_set_target(s_vk, s_w, s_h, (float)s_zmax)) {
-        s_w = s_h = 0;      /* rebuilt at the next draw */
-        return;
-    }
-    fprintf(stderr, "[VKR] window %dx%d: frame aspect %.3f\n", cw, ch, ssx3_Aspect());
+    if (set_frame_aspect(a))
+        fprintf(stderr, "[VKR] window %dx%d: frame aspect %.3f\n", cw, ch, ssx3_Aspect());
 }
 
+/* ---- settings changed while running (live_settings.h) -------------------- */
+
+#define LIVE_QUIET_MS 50.0              /* no newer request for this long: apply */
+enum { LIVE_SETTINGS = 1, LIVE_ASPECT = 2, LIVE_HUD = 4 };
+
+static pthread_mutex_t s_live_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int waiting;                        /* LIVE_* bits */
+    double at;                          /* the last request */
+    VkrSettings want, now;
+    int result;                         /* of the last settings request: 1, or -1 */
+    float aspect;                       /* 0 = 4:3 */
+    int follow, hud;
+} s_live;
+
+static void live_wait(int what)         /* s_live_lock held */
+{
+    s_live.waiting |= what;
+    s_live.at = now_ms();
+}
+
+void live_request(const VkrSettings *s)
+{
+    pthread_mutex_lock(&s_live_lock);
+    s_live.want = *s;
+    live_wait(LIVE_SETTINGS);
+    pthread_mutex_unlock(&s_live_lock);
+}
+
+int live_result(VkrSettings *now)
+{
+    int r;
+    pthread_mutex_lock(&s_live_lock);
+    *now = s_live.now;
+    r = !s_vk ? -1 : s_live.waiting & LIVE_SETTINGS ? 0 : s_live.result;
+    pthread_mutex_unlock(&s_live_lock);
+    return r;
+}
+
+void live_set_aspect(const char *value)
+{
+    pthread_mutex_lock(&s_live_lock);
+    s_live.follow = !strcmp(value, "auto");
+    s_live.aspect = (float)ssx3_ParseAspect(value, 0);
+    live_wait(LIVE_ASPECT);
+    pthread_mutex_unlock(&s_live_lock);
+}
+
+void live_set_hud_edges(int on)
+{
+    pthread_mutex_lock(&s_live_lock);
+    s_live.hud = on != 0;
+    live_wait(LIVE_HUD);
+    pthread_mutex_unlock(&s_live_lock);
+}
+
+int live_msaa_ok(int samples) { return s_vk ? vkr_msaa_ok(s_vk, samples) : samples == 1; }
+float live_max_aniso(void) { return s_vk ? vkr_max_aniso(s_vk) : 1.0f; }
+
+/* At a flip, between two frames. */
+static void live_flip(void)
+{
+    VkrSettings want, now;
+    float a;
+    double t0;
+    int what, follow, hud, ok, cw, ch;
+
+    pthread_mutex_lock(&s_live_lock);
+    what = s_w && now_ms() - s_live.at >= LIVE_QUIET_MS ? s_live.waiting : 0;
+    /* LIVE_SETTINGS stays until it is done: live_result says waiting */
+    s_live.waiting &= ~(what & ~LIVE_SETTINGS);
+    want = s_live.want; a = s_live.aspect; follow = s_live.follow; hud = s_live.hud;
+    t0 = s_live.at;
+    pthread_mutex_unlock(&s_live_lock);
+
+    if (what & LIVE_HUD) {
+        s_hud_edges = hud;
+        log_msg(LOG_INFO, "LIVE", "HUD at the edges %s", hud ? "on" : "off");
+    }
+    if (what & LIVE_ASPECT) {
+        s_follow = follow;
+        if (follow && !window_aspect(&a, &cw, &ch))
+            a = ssx3_Aspect();          /* follow_window has it later */
+        if (set_frame_aspect(a))
+            log_msg(LOG_INFO, "LIVE", "aspect %.3f%s", ssx3_Aspect(), follow ? " (the window's)" : "");
+    }
+    if (!(what & LIVE_SETTINGS) || !s_w)
+        return;
+    ok = vkr_apply(s_vk, &want);
+    if (!vkr_width(s_vk))
+        s_w = s_h = 0;                  /* the old settings failed too: rebuilt at the next draw */
+    vkr_get_settings(s_vk, &now);
+    log_msg(ok ? LOG_INFO : LOG_WARN, "LIVE", "settings %s: scale %.2f, MSAA %d, anisotropy %.0f, CRT %d, Ink %d"
+            " (%.0f/%.0f/%.0f%%)", ok ? "applied" : "refused, still", now.scale, now.msaa, now.aniso, now.crt,
+            now.ink, now.ink_p[0] * 100.0f, now.ink_p[1] * 100.0f, now.ink_p[2] * 100.0f);
+    pthread_mutex_lock(&s_live_lock);
+    s_live.now = now;
+    s_live.result = ok ? 1 : -1;
+    if (s_live.at == t0)                /* nothing newer came meanwhile */
+        s_live.waiting &= ~LIVE_SETTINGS;
+    pthread_mutex_unlock(&s_live_lock);
+}
+
+/* RECOMP_LIVE_TEST="<ms>:<name>=<value>,...": sends requests at these times
+ * after the first flip. Names: res msaa aniso crt ink aspect hud fullscreen;
+ * values as in the RECOMP_* variables. */
+static void live_test(void)
+{
+    static const char *p;
+    static int on = -1;
+    static double t0;
+    static VkrSettings want;
+    static int was_full = -1;
+    int full;
+    if (on < 0) {
+        p = getenv("RECOMP_LIVE_TEST");
+        on = p && *p;
+        t0 = now_ms();
+        if (on)
+            live_result(&want);
+    }
+    if (!on)
+        return;
+    if ((full = xbox_FramebufferIsFullscreen()) != was_full)
+        log_msg(LOG_INFO, "LIVE", "test: the window is %s", full ? "fullscreen" : "not fullscreen");
+    was_full = full;
+    while (*p) {
+        char name[16], value[16];
+        double ms, v;
+        int n = 0;
+        if (sscanf(p, "%lf:%15[a-z]=%15[^,]%n", &ms, name, value, &n) != 3) {
+            log_msg(LOG_ERROR, "LIVE", "test: cannot read \"%s\"", p);
+            on = 0;
+            return;
+        }
+        if (now_ms() - t0 < ms)
+            return;
+        p += n;
+        if (*p == ',')
+            p++;
+        v = atof(value);
+        log_msg(LOG_INFO, "LIVE", "test: %s=%s", name, value);
+        if (!strcmp(name, "aspect")) { live_set_aspect(value); continue; }
+        if (!strcmp(name, "hud")) { live_set_hud_edges(v != 0); continue; }
+        if (!strcmp(name, "fullscreen")) { xbox_FramebufferSetFullscreen(v != 0); continue; }
+        if (!strcmp(name, "res")) want.scale = (float)(v >= 240 ? v / 480.0 : v);
+        else if (!strcmp(name, "msaa")) want.msaa = v > 1 ? (int)v : 1;
+        else if (!strcmp(name, "aniso")) want.aniso = (float)v;
+        else if (!strcmp(name, "crt")) want.crt = v != 0;
+        else if (!strcmp(name, "ink")) want.ink = v != 0;
+        else { log_msg(LOG_ERROR, "LIVE", "test: no setting \"%s\"", name); continue; }
+        live_request(&want);
+    }
+}
 
 /* RECOMP_MBLUR_TEST=<dir>: a repeatable motion blur test, with
  * RECOMP_AUTONAV=race. Timed from the briefing (autonav presses A there):
@@ -2276,6 +2451,8 @@ static void be_flip(const Nv2aTarget *t)
     s_cam.valid = 0;
     s_scene_sent = s_scene_ran = 0;
     follow_window();
+    live_test();
+    live_flip();
 }
 
 static const Nv2aBackend s_backend = {be_draw, be_clear, be_flip, be_draw_vsh};
@@ -2286,6 +2463,8 @@ int vkr_backend_install(void)
     s_vk = vkr_create();
     if (!s_vk)
         return 0;
+    s_live.result = 1;
+    vkr_get_settings(s_vk, &s_live.now);
     if (pthread_create(&th, NULL, flip_thread, NULL) != 0)
         return 0;
     pthread_detach(th);
