@@ -79,6 +79,14 @@ static int hud_inside(const HudBox *in, const HudBox *out)
     return in->x0 >= out->x0 && in->x1 <= out->x1 && in->y0 >= out->y0 && in->y1 <= out->y1;
 }
 
+/* A line of text next to a piece that crosses the screen's centre line; a
+ * long one may reach a little over its end. */
+static int hud_beside(const HudBox *text, const HudBox *piece, float gw)
+{
+    float cx = (text->x0 + text->x1) * 0.5f;
+    return piece->x0 < gw * 0.5f && piece->x1 > gw * 0.5f && (cx > piece->x1 || cx < piece->x0);
+}
+
 static int hud_root(int *parent, int a)
 {
     while (parent[a] != a)
@@ -103,7 +111,11 @@ static void hud_join(int *parent, int a, int b)
  * progress bar a word space from the clock and the song notification over
  * its last digit; joined, the three were one element as wide as the screen,
  * left in the middle, and without the notification the clock went to the
- * left edge with the bar. So glyphs are joined into lines of text first. */
+ * left edge with the bar. So glyphs are joined into lines of text first.
+ *
+ * The other way round, a line of text beside a piece that crosses the centre
+ * line is not part of it: Trick-Off's score grows a digit at a time towards
+ * the boost meter, and from six digits on took it to the right edge. */
 int hud_group(const HudBox *box, int n, float gw, HudBox *group)
 {
     static int parent[HUD_MAX_BOXES], run[HUD_MAX_BOXES];
@@ -141,6 +153,9 @@ int hud_group(const HudBox *box, int n, float gw, HudBox *group)
             if ((centred[i] || centred[j]) && hud_root(run, i) != hud_root(run, j)
                 && !(centred[i] && !centred[j] && hud_inside(&runbox[hud_root(run, i)], &box[j]))
                 && !(centred[j] && !centred[i] && hud_inside(&runbox[hud_root(run, j)], &box[i])))
+                continue;
+            if ((glyph[i] && !glyph[j] && hud_beside(&runbox[hud_root(run, i)], &box[j], gw))
+                || (glyph[j] && !glyph[i] && hud_beside(&runbox[hud_root(run, j)], &box[i], gw)))
                 continue;
             hud_join(parent, i, j);
         }
