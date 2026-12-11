@@ -42,7 +42,7 @@ index 0bd4ebd..70568cb 100644
      # Linux: platform layer (Win32 primitives on POSIX) + SDL2 audio + libm
      find_package(SDL2 REQUIRED)
 diff --git i/src/apu/apu_core.c w/src/apu/apu_core.c
-index 258048c..8966f89 100644
+index 258048c..cc44e76 100644
 --- i/src/apu/apu_core.c
 +++ w/src/apu/apu_core.c
 @@ -20,6 +20,7 @@
@@ -140,17 +140,17 @@ index 258048c..8966f89 100644
 +    if (on < 0)
 +        on = getenv("RECOMP_APU_LEVEL") != NULL;
 +    if (!on) {
-+        /* without the level report: underruns and drops (heard as clicks
-+         * and gaps) once every 10 s when there were any */
++        /* without the level report: underruns, drops and silence refills
++         * (heard as clicks and gaps) once every 10 s when there were any */
 +        static int64_t last_check;
 +        int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
 +        if (now - last_check >= 10000) {
 +            int under, drops, minq, waits, refills;
 +            last_check = now;
 +            xa2_take_stats(&under, &drops, &minq, &waits, &refills);
-+            if (under || drops)
-+                fprintf(stderr, "[XA2] audio output: %d underruns, %d dropped buffers in the last 10 s\n",
-+                        under, drops);
++            if (under || drops || refills)
++                fprintf(stderr, "[XA2] audio output: %d underruns, %d dropped buffers, %d silence refills"
++                        " in the last 10 s\n", under, drops, refills);
 +        }
 +        return;
 +    }
@@ -11633,10 +11633,10 @@ index 08bae4b..e2c9398 100644
  #endif
 diff --git i/src/video/fb_present_sdl.c w/src/video/fb_present_sdl.c
 new file mode 100644
-index 0000000..d109584
+index 0000000..c40f307
 --- /dev/null
 +++ w/src/video/fb_present_sdl.c
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,557 @@
 +/**
 + * POSIX counterpart of fb_present.c: show the guest framebuffer in an SDL2
 + * window. Same contract (RECOMP_FB_WINDOW, flip-time copy, BMP dump, snap
@@ -11717,8 +11717,18 @@ index 0000000..d109584
 +static uint32_t  s_hi_w, s_hi_h;
 +static int       s_hi_new;
 +static double    s_hi_at;
++static int       s_hi_flips;          /* s_flips when it came */
 +
 +static double now_ms(void);
++
++/* Under s_hi_lock: 1 = s_hi is what the title shows. Old only when the title
++ * has gone on without it (a few frames are always on their way): a frame that
++ * compiles shaders takes 600 ms, and the guest surface (640x480, not drawn by
++ * such a backend) flashed up meanwhile. */
++static int hi_current(void)
++{
++    return s_hi && (now_ms() - s_hi_at < 250.0 || s_flips - s_hi_flips <= 8);
++}
 +
 +void xbox_FramebufferPublishImage(const uint32_t *px, uint32_t w, uint32_t h)
 +{
@@ -11735,6 +11745,7 @@ index 0000000..d109584
 +        memcpy(s_hi, px, (size_t)w * h * 4);
 +        s_hi_new = 1;
 +        s_hi_at = now_ms();
++        s_hi_flips = s_flips;
 +    }
 +    pthread_mutex_unlock(&s_hi_lock);
 +}
@@ -11951,7 +11962,7 @@ index 0000000..d109584
 +     * the internal resolution and in widescreen) when there is a current
 +     * one, else the guest framebuffer, which that renderer leaves unused. */
 +    pthread_mutex_lock(&s_hi_lock);
-+    if (s_hi && now_ms() - s_hi_at < 250.0) {
++    if (hi_current()) {
 +        write_bmp(path, s_hi, s_hi_w, s_hi_h);
 +        pthread_mutex_unlock(&s_hi_lock);
 +        return;
@@ -12095,7 +12106,7 @@ index 0000000..d109584
 +            __atomic_store_n(&s_client_h, ch, __ATOMIC_RELAXED);
 +        }
 +        pthread_mutex_lock(&s_hi_lock);
-+        if (s_hi && now_ms() - s_hi_at < 250.0) {
++        if (hi_current()) {
 +            int fresh = s_hi_new;
 +            if (s_hi_w != hi_w || s_hi_h != hi_h) {
 +                if (hi_tex) SDL_DestroyTexture(hi_tex);
@@ -14349,6 +14360,77 @@ index 0000000..d70664d
 +    CHECK(full && xbox_FramebufferIsFullscreen() == 1); /* one press is enough */
 +    if (!fails)
 +        printf("fb_fullscreen: all checks passed\n");
++    return fails != 0;
++}
+diff --git i/tests/fb_stall/CMakeLists.txt w/tests/fb_stall/CMakeLists.txt
+new file mode 100644
+index 0000000..65014a7
+--- /dev/null
++++ w/tests/fb_stall/CMakeLists.txt
+@@ -0,0 +1,10 @@
++cmake_minimum_required(VERSION 3.20)
++project(fb_stall_test C)
++set(CMAKE_C_STANDARD 11)
++# fb_present_sdl.c alone, on SDL's dummy video driver.
++find_package(SDL2 REQUIRED)
++find_package(Threads REQUIRED)
++add_executable(fb_stall_test test_main.c ../../src/video/fb_present_sdl.c)
++target_link_libraries(fb_stall_test PRIVATE SDL2::SDL2 Threads::Threads)
++enable_testing()
++add_test(NAME fb_stall_test COMMAND fb_stall_test)
+diff --git i/tests/fb_stall/test_main.c w/tests/fb_stall/test_main.c
+new file mode 100644
+index 0000000..52c4718
+--- /dev/null
++++ w/tests/fb_stall/test_main.c
+@@ -0,0 +1,49 @@
++/* fb_present_sdl.c: which picture a long frame leaves in the window. */
++#include <SDL2/SDL.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++void xbox_FramebufferPublishImage(const uint32_t *px, uint32_t w, uint32_t h);
++void xbox_FramebufferWindowFrameStats(uint32_t draws);
++void xbox_FramebufferSnapshot(const char *path);
++
++ptrdiff_t xbox_GetMemoryOffset(void) { return 0; }
++void xbox_FramebufferApplyGamma(uint32_t *px, size_t n) { (void)px; (void)n; }
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++/* The renderer's frame is the one shown. (There is no guest surface here: without it nothing is written.) */
++static int shows_renderer(void)
++{
++    char path[64];
++    int there;
++    snprintf(path, sizeof path, "/tmp/fb_stall_test.%d.bmp", (int)getpid());
++    xbox_FramebufferSnapshot(path);
++    there = access(path, F_OK) == 0;
++    unlink(path);
++    return there;
++}
++
++int main(void)
++{
++    static uint32_t px[64 * 36];
++    int i;
++    CHECK(!shows_renderer());
++    xbox_FramebufferWindowFrameStats(1);
++    xbox_FramebufferPublishImage(px, 64, 36);
++    CHECK(shows_renderer());
++    SDL_Delay(600);                     /* one frame that compiles shaders */
++    CHECK(shows_renderer());
++    for (i = 0; i < 30; i++)            /* the title goes on, the renderer delivers nothing */
++        xbox_FramebufferWindowFrameStats(1);
++    CHECK(!shows_renderer());
++    xbox_FramebufferPublishImage(px, 64, 36);
++    CHECK(shows_renderer());
++    if (!fails)
++        printf("fb_stall: all checks passed\n");
 +    return fails != 0;
 +}
 diff --git i/tests/kernel_bridge/README.md w/tests/kernel_bridge/README.md
