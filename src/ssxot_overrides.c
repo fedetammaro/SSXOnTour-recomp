@@ -195,6 +195,29 @@ void sub_0021E575(void)
 }
 
 /*
+ * EA's stream manager, block scan: run by the file worker after each read. It
+ * publishes a block under the lock, unlocks (0x0021EE88) and only then reads
+ * the block's tag again to see whether it was the request's end marker. If the
+ * loader uses and frees the block in between, the free has overwritten the tag
+ * with -2 (sub_0021F9F6): the end is missed and the next world part's
+ * resources are added to this part's list, past its end and over the pad
+ * objects -- the rare crash while an event loads. Our unlock gives the guest
+ * CPU to a waiting thread, so keep it through the scan. The scan does not poll,
+ * so this cannot livelock, and waiting for the lock still lets others run.
+ * SSX3-recomp has the same fix at its sub_00177760.
+ */
+extern void sub_0021ED94_gen(void);
+extern void xbox_NoPreemptEnter(void);
+extern void xbox_NoPreemptLeave(void);
+
+void sub_0021ED94(void)
+{
+    xbox_NoPreemptEnter();
+    sub_0021ED94_gen();
+    xbox_NoPreemptLeave();
+}
+
+/*
  * The front end's save natives (RECOMP_SAVE_TRACE=1): ActionScript calls
  * them by name (registered next to "SetAutoSave" at 0x0009D10C). Logs each
  * call and what it returns, to follow the autosave prompt's "Yes", which
