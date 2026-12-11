@@ -865,6 +865,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     if (!getenv("RECOMP_TITLE_KEVENTS")) _putenv_s("RECOMP_TITLE_KEVENTS", "1");
     if (!getenv("RECOMP_VBLANK"))        _putenv_s("RECOMP_VBLANK", "1");
     if (!getenv("RECOMP_AC97_READY"))    _putenv_s("RECOMP_AC97_READY", "1");
+    /*   RECOMP_APU_DSP_ALIVE: where SSX On Tour's DirectSound keeps the pointer
+     *     to the DSP's sign of life (read in sub_002E34CE). Without it every
+     *     DirectSoundDoWork restarts the DSPs, 10 ms each, and the sound clicks. */
+    if (!getenv("RECOMP_APU_DSP_ALIVE")) _putenv_s("RECOMP_APU_DSP_ALIVE", "0x300330");
     /*   (The DirectSound DSP command word is registered at run time by the
      *     sub_0025BD81 wrapper in ssx3_overrides.c; no RECOMP_DSP_ACK.)
      *   RECOMP_FB_WINDOW / RECOMP_PB_EXEC: show the guest framebuffer in a
