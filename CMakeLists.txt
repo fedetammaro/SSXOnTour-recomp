@@ -258,6 +258,11 @@ else()
     # "In game" and widescreen follow the race camera (tests/ingame_hooks_test.c).
     add_executable(ingame_hooks_test tests/ingame_hooks_test.c src/game_hooks.c)
     add_test(NAME ingame_hooks_test COMMAND ingame_hooks_test)
+    # The disk thread sees a stream's end marker although the loader waits (tests/stream_end_test.c).
+    add_executable(stream_end_test tests/stream_end_test.c src/ssxot_overrides.c)
+    target_include_directories(stream_end_test PRIVATE src ${XBOXRECOMP_DIR}/src)
+    target_link_libraries(stream_end_test PRIVATE m)
+    add_test(NAME stream_end_test COMMAND stream_end_test)
     # Which HUD pieces move to the screen edges in widescreen (tests/hud_layout_test.c).
     add_executable(hud_layout_test tests/hud_layout_test.c src/vk/vkr_hud.c)
     add_test(NAME hud_layout_test COMMAND hud_layout_test)
