@@ -32,6 +32,7 @@
 #include <SDL_ttf.h>
 #include "mods_list.h"
 #include "monitor_aspect.h"
+#include "setup_proto.h"
 #include "../settings.h"
 #include <fontconfig/fontconfig.h>
 #include <errno.h>
@@ -41,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -207,9 +209,15 @@ static int check_game(const char *dir, char *msg, size_t n)
     return 1;
 }
 
+static int s_setup_mode;               /* --setup: the setup page instead of the settings */
+static void setup_check(void);
+
 static void update_status(void)
 {
-    s_game_ok = check_game(s_path, s_status, sizeof s_status);
+    if (s_setup_mode)
+        setup_check();
+    else
+        s_game_ok = check_game(s_path, s_status, sizeof s_status);
 }
 
 static void load_settings(void)
@@ -292,30 +300,46 @@ static void spawn_detached(char *const argv[])
         waitpid(pid, NULL, WNOHANG);
 }
 
-static void browse(void)
+/* A folder (or, with iso, an .iso file) from zenity or kdialog into out,
+ * starting at cur. Returns 1 when one was picked, 0 when cancelled, -1 when
+ * neither dialog is installed. */
+static int pick_path(char *out, size_t n, const char *cur, const char *title, int iso)
 {
-    char out[PATH_MAX], start[PATH_MAX + 2];
+    char start[PATH_MAX + 2], ztitle[256];
     int rc;
 
-    snprintf(start, sizeof start, "%s/", *s_path ? s_path : getenv("HOME") ? getenv("HOME") : "/");
-    {
-        char *zen[] = { "zenity", "--file-selection", "--directory",
-                        "--title=Choose the SSX On Tour game folder (with default.xbe and data)",
-                        "--filename", start, NULL };
-        rc = run_capture(zen, out, sizeof out);
+    snprintf(start, sizeof start, "%s/", *cur ? cur : getenv("HOME") ? getenv("HOME") : "/");
+    snprintf(ztitle, sizeof ztitle, "--title=%s", title);
+    if (iso) {
+        char *zen[] = { "zenity", "--file-selection", ztitle, "--filename", start,
+                        "--file-filter=Xbox disc image (*.iso) | *.iso *.ISO", NULL };
+        rc = run_capture(zen, out, n);
+    } else {
+        char *zen[] = { "zenity", "--file-selection", "--directory", ztitle, "--filename", start, NULL };
+        rc = run_capture(zen, out, n);
     }
     if (rc < 0) {
-        char *kd[] = { "kdialog", "--getexistingdirectory", start,
-                       "--title", "Choose the SSX On Tour game folder (with default.xbe and data)", NULL };
-        rc = run_capture(kd, out, sizeof out);
+        char *kd_dir[] = { "kdialog", "--getexistingdirectory", start, "--title", (char *)title, NULL };
+        char *kd_iso[] = { "kdialog", "--getopenfilename", start, "*.iso *.ISO|Xbox disc image",
+                           "--title", (char *)title, NULL };
+        rc = run_capture(iso ? kd_iso : kd_dir, out, n);
     }
+    return rc < 0 ? -1 : rc == 0 && *out;
+}
+
+static void browse(void)
+{
+    char out[PATH_MAX];
+    int rc = pick_path(out, sizeof out, s_path,
+                       "Choose the SSX On Tour game folder (with default.xbe and data)", 0);
+
     if (rc < 0) {
         snprintf(s_status, sizeof s_status,
                  "No folder dialog found (install zenity or kdialog). Type the path in the box above.");
         s_game_ok = 0;
         return;
     }
-    if (rc != 0 || !*out)
+    if (rc == 0)
         return;                         /* cancelled */
     {
         /* Picked the disc's root with the game one level down? Use it. */
@@ -501,6 +525,19 @@ static void open_mods(void)
     }
 }
 
+/* Before exec: the window goes, and the window class the game must not inherit. */
+static void leave_sdl(void)
+{
+    SDL_DestroyWindow(s_win);
+    s_win = NULL;
+    TTF_Quit();
+    SDL_Quit();
+    if (s_set_wmclass) {
+        unsetenv("SDL_VIDEO_WAYLAND_WMCLASS");
+        unsetenv("SDL_VIDEO_X11_WMCLASS");
+    }
+}
+
 static void play(void)
 {
     char exe[PATH_MAX + 16], cwd[PATH_MAX + 16], buf[64];
@@ -569,14 +606,7 @@ static void play(void)
         message("Could not enter the game's folder.");
         return;
     }
-    SDL_DestroyWindow(s_win);
-    s_win = NULL;
-    TTF_Quit();
-    SDL_Quit();
-    if (s_set_wmclass) {
-        unsetenv("SDL_VIDEO_WAYLAND_WMCLASS");
-        unsetenv("SDL_VIDEO_X11_WMCLASS");
-    }
+    leave_sdl();
     {
         char *argv[] = { exe, NULL };
         execv(exe, argv);
@@ -599,6 +629,319 @@ static void open_logs(void)
         char *argv[] = { "xdg-open", logs, NULL };
         spawn_detached(argv);
     }
+}
+
+/* ---- the setup: --setup <bundle dir> -------------------------------------- */
+
+/* The AppImage starts the launcher with --setup "$APPDIR/bundle"; the page
+ * runs the bundle's tools/release/setup_in_container.sh (its stdout protocol
+ * in setup_proto.h) and shows how far it got. */
+enum { SS_IDLE, SS_RUNNING, SS_ERROR, SS_DONE };
+
+static char s_bundle[PATH_MAX], s_version[64], s_install[PATH_MAX], s_work[PATH_MAX];
+static char s_install_status[PATH_MAX + 128];
+static int s_install_ok, s_setup = SS_IDLE;
+static pid_t s_drv = -1;                /* the driver, leader of its own process group */
+static int s_drv_fd = -1;               /* its stdout and stderr, non-blocking */
+static char s_drv_buf[1024];
+static size_t s_drv_len;
+static int s_step, s_total, s_percent;
+static char s_step_text[512], s_setup_msg[512], s_done_dir[512];
+static char s_log[6][512];              /* the last log lines, oldest first */
+
+static int has_iso_suffix(const char *p)
+{
+    size_t n = strlen(p);
+    return n > 4 && !strcasecmp(p + n - 4, ".iso");
+}
+
+/* "Game files" and "Install to" rows, checked as they are typed. */
+static void setup_check(void)
+{
+    char p[PATH_MAX], ver[PATH_MAX + 32];
+    struct stat st;
+
+    if (!*s_path) {
+        snprintf(s_status, sizeof s_status, "Choose your SSX On Tour game files: the folder with "
+                 "default.xbe, or a disc image (.iso).");
+        s_game_ok = 0;
+    } else if (has_iso_suffix(s_path) && file_exists(s_path)) {
+        snprintf(s_status, sizeof s_status, "A disc image. The setup checks that it is SSX On Tour.");
+        s_game_ok = 1;
+    } else if ((s_game_ok = check_game(s_path, s_status, sizeof s_status))) {
+        snprintf(s_status, sizeof s_status, "Found SSX On Tour. Ready to build.");
+    }
+
+    s_install_ok = 0;
+    if (s_install[0] != '/') {
+        snprintf(s_install_status, sizeof s_install_status,
+                 "Type the full path of the folder, starting with /.");
+        return;
+    }
+    /* Ruling 1: the folder, or the nearest parent that exists, must be writable. */
+    snprintf(p, sizeof p, "%s", s_install);
+    while (stat(p, &st) != 0) {
+        char *slash = strrchr(p, '/');
+        slash[slash == p] = 0;          /* "/a" becomes "/", which exists */
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        snprintf(s_install_status, sizeof s_install_status, "%s is a file, not a folder.", p);
+        return;
+    }
+    if (access(p, W_OK | X_OK)) {
+        snprintf(s_install_status, sizeof s_install_status,
+                 "You cannot write to %s. Pick a folder of your own, for example in your home folder.", p);
+        return;
+    }
+    s_install_ok = 1;
+    snprintf(ver, sizeof ver, "%s/bin/setup-version", s_install);
+    if (setup_version_matches(s_install, s_version))
+        snprintf(s_install_status, sizeof s_install_status,
+                 "This version (%s) is already installed there. Building again replaces it.", s_version);
+    else if (file_exists(ver))
+        snprintf(s_install_status, sizeof s_install_status, "An older version is installed there. "
+                 "Update keeps your settings, mod order and saves.");
+    else
+        snprintf(s_install_status, sizeof s_install_status, "The game will be installed in this folder.");
+}
+
+static const char *build_label(void)
+{
+    char ver[PATH_MAX + 32];
+    snprintf(ver, sizeof ver, "%s/bin/setup-version", s_install);
+    return !s_install_ok || !file_exists(ver) ? "Build"
+           : setup_version_matches(s_install, s_version) ? "Build again" : "Update";
+}
+
+static void setup_fail(const char *fmt, const char *a, const char *b)
+{
+    snprintf(s_setup_msg, sizeof s_setup_msg, fmt, a, b);
+    s_setup = SS_ERROR;
+}
+
+static void setup_start(void)
+{
+    char drv[PATH_MAX + 64];
+    char *argv[] = { drv, s_path, s_install, NULL };
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    int fds[2], rc;
+
+    snprintf(drv, sizeof drv, "%s/ssxot-recomp/tools/release/setup_in_container.sh", s_bundle);
+    s_step = s_total = s_percent = 0;
+    s_step_text[0] = s_setup_msg[0] = s_done_dir[0] = 0;
+    memset(s_log, 0, sizeof s_log);
+    s_drv_len = 0;
+    if (pipe2(fds, O_CLOEXEC)) {
+        setup_fail("The setup could not be started: %s%s", strerror(errno), "");
+        return;
+    }
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fds[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&fa, fds[1], STDERR_FILENO);
+    /* Its own process group, so stopping it also stops podman and ninja under it. */
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&at, 0);
+    setenv("SSXOT_BUNDLE", s_bundle, 1);
+    rc = posix_spawn(&s_drv, drv, &fa, &at, argv, environ);
+    posix_spawnattr_destroy(&at);
+    posix_spawn_file_actions_destroy(&fa);
+    close(fds[1]);
+    if (rc) {
+        close(fds[0]);
+        s_drv = -1;
+        setup_fail("The setup program could not be started (%s): %s", drv, strerror(rc));
+        return;
+    }
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    s_drv_fd = fds[0];
+    s_setup = SS_RUNNING;
+}
+
+static void setup_line(const char *line)
+{
+    SetupLine l;
+    setup_parse_line(line, &l);
+    switch (l.kind) {
+    case SP_STEP:
+        s_step = l.step;
+        s_total = l.total;
+        s_percent = 0;
+        snprintf(s_step_text, sizeof s_step_text, "%s", l.text);
+        break;
+    case SP_PROGRESS:
+        s_percent = l.percent;
+        break;
+    case SP_ERROR:
+        snprintf(s_setup_msg, sizeof s_setup_msg, "%s", l.text);
+        break;
+    case SP_DONE:
+        snprintf(s_done_dir, sizeof s_done_dir, "%s", l.text);
+        break;
+    case SP_LOG:
+        if (*l.text) {
+            memmove(s_log[0], s_log[1], sizeof s_log - sizeof s_log[0]);
+            memcpy(s_log[5], l.text, sizeof l.text);
+        }
+        break;
+    }
+}
+
+/* Reads what the driver wrote, line by line; returns the last read()'s result. */
+static ssize_t setup_read(void)
+{
+    ssize_t r;
+    char *nl;
+    while ((r = read(s_drv_fd, s_drv_buf + s_drv_len, sizeof s_drv_buf - 1 - s_drv_len)) > 0) {
+        s_drv_len += (size_t)r;
+        s_drv_buf[s_drv_len] = 0;
+        while ((nl = memchr(s_drv_buf, '\n', s_drv_len)) != NULL) {
+            *nl = 0;
+            setup_line(s_drv_buf);
+            s_drv_len -= (size_t)(nl + 1 - s_drv_buf);
+            memmove(s_drv_buf, nl + 1, s_drv_len);
+        }
+        if (s_drv_len == sizeof s_drv_buf - 1) {    /* a line longer than the buffer: show its start */
+            setup_line(s_drv_buf);
+            s_drv_len = 0;
+        }
+    }
+    return r;
+}
+
+/* Whatever the driver wrote since the last frame; when it has ended, the result. */
+static void setup_poll(void)
+{
+    int status = 0, ended;
+
+    if (s_drv_fd < 0)
+        return;
+    if (setup_read() < 0 && (errno == EAGAIN || errno == EINTR)) {
+        /* Still open, but the driver may have exited while a child (its stderr tee) holds the pipe. */
+        if (waitpid(s_drv, &status, WNOHANG) != s_drv)
+            return;
+        ended = 1;
+        setup_read();                   /* what it wrote just before it exited */
+    } else {
+        ended = 0;                      /* end of file: reap it below */
+    }
+    if (s_drv_len) {
+        s_drv_buf[s_drv_len] = 0;
+        setup_line(s_drv_buf);
+        s_drv_len = 0;
+    }
+    close(s_drv_fd);
+    s_drv_fd = -1;
+    if (!ended && waitpid(s_drv, &status, 0) != s_drv)
+        status = -1;
+    s_drv = -1;
+    if (*s_done_dir && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+        s_setup = SS_DONE;
+    } else {
+        char code[32];
+        snprintf(code, sizeof code, "%d", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+        if (!*s_setup_msg)
+            setup_fail("The setup stopped without saying why (code %s).%s The log has the details.", code, "");
+        s_setup = SS_ERROR;
+    }
+}
+
+/* Stops the driver and everything it started: TERM, then KILL after 3 s. */
+static void setup_stop(void)
+{
+    int i;
+    if (s_drv <= 0)
+        return;
+    kill(-s_drv, SIGTERM);
+    for (i = 0; i < 60 && waitpid(s_drv, NULL, WNOHANG) == 0; i++)
+        SDL_Delay(50);
+    kill(-s_drv, SIGKILL);              /* the group's stragglers, and the driver if it is still there */
+    if (i == 60)
+        waitpid(s_drv, NULL, 0);
+    s_drv = -1;
+    if (s_drv_fd >= 0)
+        close(s_drv_fd);
+    s_drv_fd = -1;
+}
+
+/* Closing the window while the setup runs asks first. 1 = close. */
+static int may_close(void)
+{
+    static const SDL_MessageBoxButtonData buttons[] = {
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Keep going" },
+        { 0, 1, "Stop and close" },
+    };
+    SDL_MessageBoxData box = { SDL_MESSAGEBOX_WARNING, NULL, "SSX On Tour",
+                               "The setup is still running. Stop it and close?\n"
+                               "The next setup goes on from the last finished step.",
+                               2, buttons, NULL };
+    int hit = 1;
+    if (s_drv <= 0)
+        return 1;
+    box.window = s_win;
+    if (SDL_ShowMessageBox(&box, &hit) == 0 && hit != 1)
+        return 0;                       /* no dialog (no display) counts as stop */
+    setup_stop();
+    return 1;
+}
+
+static void setup_open_logs(void)
+{
+    if (!dir_exists(s_work)) {
+        message("The setup has not written a log yet.");
+        return;
+    }
+    {
+        char *argv[] = { "xdg-open", s_work, NULL };
+        spawn_detached(argv);
+    }
+}
+
+/* Play on the done page: the installed game's own start script. */
+static void setup_play(void)
+{
+    char script[PATH_MAX + 32];
+    snprintf(script, sizeof script, "%s/Play SSX On Tour.sh", s_done_dir);
+    if (access(script, X_OK)) {
+        message("The installed game's \"Play SSX On Tour.sh\" was not found.");
+        return;
+    }
+    leave_sdl();
+    {
+        char *argv[] = { script, NULL };
+        execv(script, argv);
+    }
+    fprintf(stderr, "launcher: could not start %s: %s\n", script, strerror(errno));
+    exit(1);
+}
+
+static void setup_init(const char *bundle)
+{
+    char path[PATH_MAX + 16];
+    const char *home = getenv("HOME"), *v;
+    FILE *f;
+
+    snprintf(s_bundle, sizeof s_bundle, "%s", bundle);
+    snprintf(s_version, sizeof s_version, "dev");
+    snprintf(path, sizeof path, "%s/VERSION", bundle);
+    if ((f = fopen(path, "r"))) {
+        if (fgets(s_version, sizeof s_version, f))
+            s_version[strcspn(s_version, "\r\n")] = 0;
+        fclose(f);
+        if (!*s_version)
+            snprintf(s_version, sizeof s_version, "dev");
+    }
+    if ((v = getenv("SSXOT_INSTALL")) && *v)
+        snprintf(s_install, sizeof s_install, "%s", v);
+    else
+        snprintf(s_install, sizeof s_install, "%s/Games/SSX On Tour", home ? home : "");
+    if ((v = getenv("SSXOT_WORK")) && *v)
+        snprintf(s_work, sizeof s_work, "%s", v);
+    else
+        snprintf(s_work, sizeof s_work, "%s/.cache/ssxot-setup", home ? home : "");
+    s_setup_mode = 1;
+    update_status();
 }
 
 /* ---- drawing ------------------------------------------------------------- */
@@ -704,7 +1047,7 @@ static void check_mark(int x, int y, int size, SDL_Color c)
 
 enum {
     W_NONE, W_PATH, W_RES, W_ASPECT, W_MSAA, W_ANISO, W_LOGLEVEL,
-    W_INK_COLOR, W_INK_SHARPEN, W_INK_LINES
+    W_INK_COLOR, W_INK_SHARPEN, W_INK_LINES, W_INSTALL
 };
 
 static int s_mx = -1, s_my = -1, s_click;       /* logical mouse, one click per frame */
@@ -978,6 +1321,126 @@ static int draw_form(int *want_play)
     return y;
 }
 
+/* The setup page (--setup); returns its height. */
+static int draw_setup(void)
+{
+    const int L = 20, RH = 26, TW = WIN_W - 2 * L;
+    char line[PATH_MAX + 160], picked[PATH_MAX];
+    int y = 14, i, rc;
+
+    color(C_BG);
+    SDL_RenderClear(s_ren);
+    text(s_title, "SSX On Tour", L, y, C_TEXT, 0, 0);
+    snprintf(line, sizeof line, "setup for Linux, version %s", s_version);
+    text(s_font, line, L + text_w(s_title, "SSX On Tour") + 12, y + font_h(s_title) - font_h(s_font) - 4,
+         C_DIM, 0, 0);
+    y += font_h(s_title) + 10;
+
+    if (s_setup == SS_IDLE) {
+        y += text(s_font, "The setup builds the game for this computer from your own copy of SSX On Tour "
+                          "(Xbox). It needs podman, downloads about 4 GB the first time, needs about 10 GB "
+                          "of free space and takes a while.", L, y, C_DIM, 0, TW);
+        y += 14;
+        heading("Game files", L, y);
+        y += 24;
+        text_field(W_PATH, L, y, TW - 2 * 104, RH, s_path);
+        rc = 0;
+        if (button(WIN_W - L - 200, y, 96, RH, "Folder...", 0, 1))
+            rc = pick_path(picked, sizeof picked, s_path,
+                           "Choose the SSX On Tour game folder (with default.xbe and data)", 0);
+        if (button(WIN_W - L - 96, y, 96, RH, "Disc image...", 0, 1))
+            rc = pick_path(picked, sizeof picked, s_path, "Choose the SSX On Tour disc image (.iso)", 1);
+        if (rc > 0)
+            snprintf(s_path, sizeof s_path, "%s", picked);
+        if (rc)
+            update_status();
+        y += RH + 6;
+        if (rc < 0)
+            snprintf(s_status, sizeof s_status, "No file dialog found (install zenity or kdialog). "
+                     "Type the path in the box above.");
+        y += text(s_font, s_status, L, y, s_game_ok ? C_OK : C_ERR, 0, TW);
+        y += 14;
+
+        heading("Install to", L, y);
+        y += 24;
+        text_field(W_INSTALL, L, y, TW - 104, RH, s_install);
+        if (button(WIN_W - L - 96, y, 96, RH, "Browse...", 0, 1)
+            && pick_path(picked, sizeof picked, s_install, "Choose where to install SSX On Tour", 0) > 0) {
+            snprintf(s_install, sizeof s_install, "%s", picked);
+            update_status();
+        }
+        y += RH + 6;
+        y += text(s_font, s_install_status, L, y, s_install_ok ? C_OK : C_ERR, 0, TW);
+        y += 18;
+        if (button(WIN_W - L - 130, y, 130, 32, build_label(), 1, s_game_ok && s_install_ok)
+            && s_game_ok && s_install_ok) {
+            s_focus = W_NONE;
+            SDL_StopTextInput();
+            setup_start();
+        }
+        y += 32 + 18;
+        s_click = 0;
+        return y;
+    }
+
+    if (s_setup == SS_RUNNING) {
+        if (s_total)
+            snprintf(line, sizeof line, "Step %d of %d", s_step, s_total);
+        else
+            snprintf(line, sizeof line, "Starting...");
+        heading(line, L, y);
+        y += 24;
+        y += text(s_font, s_step_text, L, y, C_TEXT, 0, TW);
+        y += 8;
+        frame(L, y, TW, 14, C_BORDER);
+        if (s_percent > 0) {
+            fill(L + 1, y + 1, (TW - 2) * s_percent / 100, 12, C_ACCENT);
+        } else {
+            /* No progress figure yet (the 4 GB download gives none): a block that moves. */
+            int span = TW - 2 - 80, t = (int)(SDL_GetTicks() / 8 % (unsigned)(2 * span));
+            fill(L + 1 + (t < span ? t : 2 * span - t), y + 1, 80, 12, C_ACCENT);
+        }
+        y += 14 + 12;
+    } else if (s_setup == SS_ERROR) {
+        heading("The setup stopped", L, y);
+        y += 24;
+        y += text(s_font, s_setup_msg, L, y, C_ERR, 0, TW);
+        y += 12;
+    } else {
+        heading("SSX On Tour is installed", L, y);
+        y += 24;
+        snprintf(line, sizeof line, "In %s", s_done_dir);
+        y += text(s_font, line, L, y, C_OK, 0, TW);
+        y += 8;
+        snprintf(line, sizeof line, "To start it from Steam: in Desktop Mode, choose \"Add a Non-Steam Game\" "
+                 "in Steam's Games menu, then Browse to \"%s/Play SSX On Tour.sh\".", s_done_dir);
+        y += text(s_font, line, L, y, C_TEXT, 0, TW);
+        y += 18;
+        if (button(WIN_W - L - 130, y, 130, 32, "Play", 1, 1))
+            setup_play();
+        y += 32 + 18;
+        s_click = 0;
+        return y;
+    }
+
+    for (i = rc = 0; i < 6; i++)        /* from the top, in a box of six lines */
+        if (*s_log[i])
+            text(s_font, s_log[i], L, y + 20 * rc++, C_DIM, -TW, 0);
+    y += 6 * 20 + 12;
+    if (s_setup == SS_ERROR) {
+        if (button(L, y, 110, 32, "Open logs", 0, 1))
+            setup_open_logs();
+        if (button(WIN_W - L - 130, y, 130, 32, "Try again", 1, 1)) {
+            s_setup = SS_IDLE;
+            update_status();
+        }
+        y += 32;
+    }
+    y += 18;
+    s_click = 0;
+    return y;
+}
+
 /* ---- fonts --------------------------------------------------------------- */
 
 static TTF_Font *open_font(const char *pattern, int pt)
@@ -1039,6 +1502,14 @@ int main(int argc, char **argv)
         *slash = 0;
     snprintf(s_ini, sizeof s_ini, "%s/launcher.ini", s_dir);
 
+    if (argc > 1 && !strcmp(argv[1], "--setup")) {
+        if (argc != 3 || !dir_exists(argv[2])) {
+            fprintf(stderr, "usage: launcher --setup <bundle folder>\n");
+            return 2;
+        }
+        setup_init(argv[2]);
+    }
+
     /* --play: the saved settings, straight into the game, no window -- for a
      * desktop "Play" icon or Steam's gaming mode, where only a controller is at
      * hand. The same steps as the Play button. */
@@ -1074,7 +1545,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "launcher: font setup failed: %s\n", TTF_GetError());
         return 1;
     }
-    s_win = SDL_CreateWindow("SSX On Tour Launcher", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    s_win = SDL_CreateWindow(s_setup_mode ? "SSX On Tour Setup" : "SSX On Tour Launcher", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                              WIN_W, height, SDL_WINDOW_HIDDEN | SDL_WINDOW_ALLOW_HIGHDPI);
     s_ren = s_win ? SDL_CreateRenderer(s_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (!s_ren && s_win)
@@ -1091,14 +1562,16 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    settings_load(s_ini);
-    load_settings();
-    mods_scan();
+    if (!s_setup_mode) {                /* the setup writes nothing beside the launcher */
+        settings_load(s_ini);
+        load_settings();
+        mods_scan();
+    }
     update_pads();
     {
         /* Size the window to the form: one layout pass while hidden. */
         int dummy = 0;
-        height = draw_form(&dummy);
+        height = s_setup_mode ? draw_setup() : draw_form(&dummy);
         SDL_SetWindowSize(s_win, WIN_W, height);
         SDL_SetWindowPosition(s_win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         SDL_ShowWindow(s_win);
@@ -1106,17 +1579,18 @@ int main(int argc, char **argv)
 
     while (running) {
         SDL_Event e;
-        int want_play = 0, got = SDL_WaitEventTimeout(&e, 1000);
+        int want_play = 0, got = SDL_WaitEventTimeout(&e, s_drv > 0 ? 100 : 1000);
+        char *buf = s_focus == W_PATH ? s_path : s_focus == W_INSTALL ? s_install : NULL;
         if (!got)
             update_pads();              /* battery levels move without events */
         while (got) {
             switch (e.type) {
             case SDL_QUIT:
-                running = 0;
+                running = !may_close();
                 break;
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_CLOSE)
-                    running = 0;
+                    running = !may_close();
                 else if (e.window.event == SDL_WINDOWEVENT_LEAVE)
                     s_mx = s_my = -1;
                 break;
@@ -1132,8 +1606,8 @@ int main(int argc, char **argv)
                 }
                 break;
             case SDL_TEXTINPUT:
-                if (s_focus == W_PATH && strlen(s_path) + strlen(e.text.text) < sizeof s_path) {
-                    strcat(s_path, e.text.text);
+                if (buf && strlen(buf) + strlen(e.text.text) < PATH_MAX) {
+                    strcat(buf, e.text.text);
                     update_status();
                 }
                 break;
@@ -1145,25 +1619,25 @@ int main(int argc, char **argv)
                         s_focus = W_NONE;
                         SDL_StopTextInput();
                     } else
-                        running = 0;
-                } else if (s_focus == W_PATH && e.key.keysym.sym == SDLK_BACKSPACE) {
-                    size_t n = strlen(s_path);
+                        running = !may_close();
+                } else if (buf && e.key.keysym.sym == SDLK_BACKSPACE) {
+                    size_t n = strlen(buf);
                     if (e.key.keysym.mod & KMOD_CTRL)
-                        s_path[0] = 0;
+                        buf[0] = 0;
                     else if (n)
-                        s_path[n - 1] = 0;
+                        buf[n - 1] = 0;
                     update_status();
-                } else if (s_focus == W_PATH && e.key.keysym.sym == SDLK_v
+                } else if (buf && e.key.keysym.sym == SDLK_v
                            && (e.key.keysym.mod & KMOD_CTRL)) {
                     char *clip = SDL_GetClipboardText();
                     if (clip) {
                         clip[strcspn(clip, "\r\n")] = 0;
-                        strncat(s_path, clip, sizeof s_path - strlen(s_path) - 1);
+                        strncat(buf, clip, PATH_MAX - strlen(buf) - 1);
                         SDL_free(clip);
                         update_status();
                     }
                 } else if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER)
-                           && s_open == W_NONE && s_game_ok) {
+                           && s_open == W_NONE && s_game_ok && !s_setup_mode) {
                     want_play = 1;
                 }
                 break;
@@ -1181,8 +1655,9 @@ int main(int argc, char **argv)
         if (!running)
             break;
         update_scale();
+        setup_poll();
         {
-            int h = draw_form(&want_play);
+            int h = s_setup_mode ? draw_setup() : draw_form(&want_play);
             SDL_RenderPresent(s_ren);
             if (h != height) {          /* the status line wrapped differently */
                 height = h;
@@ -1192,7 +1667,8 @@ int main(int argc, char **argv)
         if (want_play)
             play();                     /* returns only when the game could not start */
     }
-    save_settings();
+    if (!s_setup_mode)
+        save_settings();
     TTF_Quit();
     SDL_Quit();
     return 0;
