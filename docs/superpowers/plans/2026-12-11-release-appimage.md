@@ -28,6 +28,12 @@ SDK, mksquashfs + AppImage type-2 runtime, CMake/ctest.
   by sha256 (approved by the user 2026-12-11).
 - Disk needed, as the setup states it: about 10 GB free.
 - A re-run (update) keeps `bin/launcher.ini`, `mods/load-order.txt` (make_bundle.sh already does) and the saves.
+- The Deck's installation and saves are never modified (user, 2026-12-12). On the Deck: build only under
+  `~/.cache/ssxot-gate/` or install into `~/Games/SSX On Tour (setup test)`; never write to `~/Games/SSX On Tour/`;
+  run every test copy of the game with `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data"` so it never reads or writes
+  the real saves in `~/.local/share/xboxrecomp/`; never run `install-shortcuts.sh` there (it rewrites
+  `~/.local/share/applications/ssxot-*.desktop`). The game files under `~/Games/SSX On Tour/game/` are only read,
+  mounted read-only (`:ro`) in podman.
 - Repository text in English; user-facing messages in plain words, no jargon.
 
 ## Review Focus
@@ -49,14 +55,16 @@ SDK, mksquashfs + AppImage type-2 runtime, CMake/ctest.
 
 - [ ] **Step 1:** On the Deck (`deck@192.168.1.9`), copy this repo's tracked files, the patched toolkit
   (`../xboxrecomp-ssxot`, no `.venv`, no `tools/*/output`) and `build-portable-spv/` into `~/.cache/ssxot-gate/`.
-  Game files: the Deck's existing `~/Games/SSX On Tour/game/`, linked, never copied off the Deck.
+  Game files: the Deck's existing `~/Games/SSX On Tour/game/`, mounted read-only, never copied off the Deck and
+  never written (see Global Constraints).
 - [ ] **Step 2:** Run there, by hand: `podman pull` of the sniper image; inside it, `scripts/setup.sh`'s venv step and
   `scripts/regen.sh`; then `tools/portable/build_portable.sh`, `collect_libs.sh` in the image, and `make_bundle.sh`
-  into `~/.cache/ssxot-gate/out-folder`. Expected: a folder whose `Play SSX On Tour.sh` starts the game.
+  into `~/.cache/ssxot-gate/out-folder`. Expected: a folder whose `Play SSX On Tour.sh` starts the game (started with the test `XDG_DATA_HOME`).
 - [ ] **Step 3:** Record: pull time and size, peak disk use (`du -sh` of the gate folder + `podman system df`), time
   per step, whether pip installs capstone inside the image, anything rootless podman on SteamOS refuses.
 - [ ] **Step 4:** If a step fails with no simple fix: stop and report to the user before Task 1.
-- [ ] **Step 5:** Remove `~/.cache/ssxot-gate/` (keep the image: Task 6 reuses it).
+- [ ] **Step 5:** Check `~/Games/SSX On Tour/` and `~/.local/share/xboxrecomp/` are unchanged (compare a
+  `find -printf '%p %s %T@'` list taken before Step 1). Remove `~/.cache/ssxot-gate/` (keep the image: Task 6 reuses it).
 
 ### Task 1: Disc image reader and the shared XBE check
 
@@ -221,9 +229,14 @@ after the swap).
 - [ ] **Step 2:** Start it again: the installed launcher opens directly. Change `bundle/VERSION` (extracted AppDir):
   it offers Update, and the settings survive.
 - [ ] **Step 3:** Push the branch, open the PR on the fork (`-R fedetammaro/SSXOnTour-recomp`): work done, changed
-  files, outcome (functional), setup page screenshots, and a Deck checklist with boxes: copy the AppImage to the Deck;
-  Desktop Mode: start it, pick the game files, Build (note the time), Play; add `Play SSX On Tour.sh` to Steam, start
-  it in Game Mode; start the AppImage again: the launcher opens directly; old saves and settings still there.
+  files, outcome (functional), setup page screenshots, and a Deck checklist with boxes. The checklist never touches
+  the existing install or saves: copy the AppImage to the Deck; Desktop Mode: start it from a terminal with
+  `SSXOT_INSTALL="$HOME/Games/SSX On Tour (setup test)" XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data"`, pick the game
+  files, Build (note the time), Play; add that folder's `Play SSX On Tour.sh` to Steam with launch options
+  `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data" %command%`, start it in Game Mode; start the AppImage again (same
+  variables): the launcher opens directly, the test folder's settings survive; `~/Games/SSX On Tour/` and
+  `~/.local/share/xboxrecomp/` unchanged; afterwards remove the test folder, the Steam shortcut and
+  `~/.cache/ssxot-gate/`.
 
 ### Task 7: Release workflow (draft only)
 
