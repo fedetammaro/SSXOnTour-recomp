@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -87,8 +88,94 @@ int main(void)
     CHECK(setup_version_matches(root, "1.2"));
     CHECK(!setup_version_matches("/nonexistent folder/x", "1.2"));
 
-    unlink(ver);
-    rmdir(bin);
+    /* What the folder holds: the setup page's words for it. */
+    {
+        char sub[400], play[400], conf[400], dir[300], got[PATH_MAX];
+        CHECK(setup_install_kind(root, "1.2") == SI_FOREIGN);     /* no Play script: not an install (as the driver) */
+        snprintf(play, sizeof play, "%s/Play SSX On Tour.sh", root);
+        put(play, "#!/bin/sh\n");
+        CHECK(setup_install_kind(root, "1.2") == SI_SAME);
+        CHECK(setup_install_kind(root, "1.3") == SI_OTHER_VERSION);
+        unlink(ver);
+        CHECK(setup_install_kind(root, "1.2") == SI_GAME);          /* the desktop route, or an older copy */
+        unlink(play);
+        CHECK(setup_install_kind(root, "1.2") == SI_FOREIGN);       /* an empty bin/ is still something */
+        rmdir(bin);
+        CHECK(setup_install_kind(root, "1.2") == SI_NEW);           /* empty */
+        snprintf(sub, sizeof sub, "%s/missing", root);
+        CHECK(setup_install_kind(sub, "1.2") == SI_NEW);
+        snprintf(sub, sizeof sub, "%s/notes.txt", root);
+        put(sub, "mine");
+        CHECK(setup_install_kind(root, "1.2") == SI_FOREIGN);
+        CHECK(setup_install_kind(sub, "1.2") == SI_FOREIGN);        /* a file */
+
+        /* A folder picked with Browse that holds other files: the game goes in a new folder inside it. */
+        snprintf(got, sizeof got, "%s", root);
+        setup_pick_install(got, sizeof got, "1.2");
+        snprintf(dir, sizeof dir, "%s/SSX On Tour", root);
+        CHECK(!strcmp(got, dir));
+        unlink(sub);
+        snprintf(got, sizeof got, "%s", root);                      /* empty: used as it is */
+        setup_pick_install(got, sizeof got, "1.2");
+        CHECK(!strcmp(got, root));
+        snprintf(sub, sizeof sub, "%s/missing", root);              /* a new folder: used as it is */
+        snprintf(got, sizeof got, "%s", sub);
+        setup_pick_install(got, sizeof got, "1.2");
+        CHECK(!strcmp(got, sub));
+        mkdir(bin, 0755);
+        put(ver, "1.2\n");
+        put(play, "#!/bin/sh\n");
+        snprintf(got, sizeof got, "%s", root);                      /* an install: used as it is */
+        setup_pick_install(got, sizeof got, "1.3");
+        CHECK(!strcmp(got, root));
+        snprintf(got, sizeof got, "/");
+        setup_pick_install(got, sizeof got, "1.2");
+        CHECK(!strcmp(got, "/SSX On Tour"));
+        unlink(play);
+        unlink(ver);
+        rmdir(bin);
+
+        /* The folder the last setup installed to, in ${XDG_CONFIG_HOME:-$HOME/.config}/ssxot-setup/install-path. */
+        snprintf(dir, sizeof dir, "%s/Games SD/SSX On Tour", root);
+        snprintf(sub, sizeof sub, "%s/Games SD", root);
+        mkdir(sub, 0755);
+        mkdir(dir, 0755);
+        snprintf(conf, sizeof conf, "%s/conf home", root);
+        setenv("XDG_CONFIG_HOME", conf, 1);
+        CHECK(!setup_remembered_install(got, sizeof got));          /* no file */
+        mkdir(conf, 0755);
+        snprintf(sub, sizeof sub, "%s/ssxot-setup", conf);
+        mkdir(sub, 0755);
+        snprintf(play, sizeof play, "%s/install-path", sub);
+        snprintf(got, sizeof got, "%s\n", dir);
+        put(play, got);
+        got[0] = 0;
+        CHECK(setup_remembered_install(got, sizeof got) && !strcmp(got, dir));
+        rmdir(dir);                                                 /* the folder is gone: not used */
+        CHECK(!setup_remembered_install(got, sizeof got));
+        unlink(play);
+        rmdir(sub);
+        rmdir(conf);
+        /* no XDG_CONFIG_HOME: $HOME/.config */
+        unsetenv("XDG_CONFIG_HOME");
+        setenv("HOME", root, 1);
+        snprintf(sub, sizeof sub, "%s/.config", root);
+        mkdir(sub, 0755);
+        snprintf(sub, sizeof sub, "%s/.config/ssxot-setup", root);
+        mkdir(sub, 0755);
+        mkdir(dir, 0755);
+        snprintf(play, sizeof play, "%s/install-path", sub);
+        put(play, dir);
+        CHECK(setup_remembered_install(got, sizeof got) && !strcmp(got, dir));
+        unlink(play);
+        rmdir(sub);
+        snprintf(sub, sizeof sub, "%s/.config", root);
+        rmdir(sub);
+        rmdir(dir);
+        snprintf(sub, sizeof sub, "%s/Games SD", root);
+        rmdir(sub);
+    }
+
     rmdir(root);
     if (fails)
         return 1;

@@ -3,10 +3,17 @@
 # installed game's settings window opens; else the setup page, which builds the
 # game from the player's own game files (tools/release/setup_in_container.sh).
 #
-# SSXOT_INSTALL: the install folder (default ~/Games/SSX On Tour).
+# SSXOT_INSTALL: the install folder (default: the one the last setup installed to,
+# remembered in ${XDG_CONFIG_HOME:-~/.config}/ssxot-setup/install-path, else ~/Games/SSX On Tour).
 set -Eeuo pipefail
 APPDIR="${APPDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-INSTALL="${SSXOT_INSTALL:-$HOME/Games/SSX On Tour}"
+INSTALL="${SSXOT_INSTALL:-}"
+REMEMBERED="${XDG_CONFIG_HOME:-$HOME/.config}/ssxot-setup/install-path"
+if [ -z "$INSTALL" ] && [ -f "$REMEMBERED" ]; then
+    INSTALL="$(head -n 1 "$REMEMBERED")"
+    if [ ! -d "$INSTALL" ]; then INSTALL=""; fi
+fi
+INSTALL="${INSTALL:-$HOME/Games/SSX On Tour}"
 VERSION="$(cat "$APPDIR/bundle/VERSION")"
 # The AppImage runtime's variables are not for the installed game.
 unset APPIMAGE ARGV0 OWD

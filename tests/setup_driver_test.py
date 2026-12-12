@@ -38,6 +38,13 @@ if a[:1] == ['pull']:
         open(state, 'w').close()
         print('Copying blob sha256:0123')
     sys.exit(rc)
+if a[:1] == ['run'] and os.environ.get('STUB_INIT_ERR'):
+    sys.exit('Error: initializing source docker://x: reading manifest: unauthorized')  # not about the init helper
+if a[:1] == ['run'] and os.environ.get('STUB_LINGER'):
+    # a child that outlives the container's podman (conmon does), with every descriptor podman had
+    p = subprocess.Popen(['sleep', '30'], close_fds=False, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open(os.path.join(here, 'lingering'), 'a').write('%d\n' % p.pid)
 if a[:1] == ['run'] and '--init' in a and os.environ.get('STUB_NO_INIT'):
     sys.exit('Error: container create failed: could not find catatonit: no such file or directory')  # podman's words
 if a[:1] == ['run']:
@@ -157,7 +164,8 @@ class World:
     def run(self, game=None, **env):
         # free space is checked only where a test asks for it (/tmp may be a small tmpfs)
         e = dict(os.environ, HOME=self.root, SSXOT_BUNDLE=self.bundle, SSXOT_WORK=self.work,
-                 PODMAN=os.path.join(self.stubs, 'podman'), SSXOT_MIN_FREE_GB='0')
+                 PODMAN=os.path.join(self.stubs, 'podman'), SSXOT_MIN_FREE_GB='0',
+                 XDG_CONFIG_HOME=os.path.join(self.root, "config 'home'"))
         e.update(env)
         p = subprocess.run(['bash', os.path.join(self.bundle, 'ssxot-recomp', 'tools', 'release',
                                                  'setup_in_container.sh'), game or self.game, self.install],
@@ -387,6 +395,51 @@ def test_no_init_helper():
     rc, _ = w2.run(STUB_NO_INIT='1')
     expect_error(w2, rc, ['catatonit', 'package'], 'no init, image already there')
     check(w2.steps == [1], 'no init, image there: steps %s' % w2.steps)
+
+
+def test_init_error_not_about_init():
+    # podman's own "initializing" words are not the init helper: the generic message, with podman's line
+    w = World()
+    open(os.path.join(w.stubs, 'pulled'), 'w').close()
+    rc, _ = w.run(STUB_INIT_ERR='1')
+    expect_error(w, rc, ['Podman could not start the build tools', 'initializing source'], 'init error, other cause')
+    check(not any('catatonit' in e for e in w.errors), 'init error, other cause: blamed catatonit: %s' % w.errors)
+
+
+def test_lock_not_held_by_children():
+    # a child podman leaves behind (conmon, a container) must not keep the next setup out
+    w = World()
+    try:
+        rc, _ = w.run(STUB_LINGER='1')
+        check(rc == 0, 'linger: exit %d\n%s' % (rc, w.out))
+        with open(os.path.join(w.work, 'lock'), 'w') as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                check(False, 'linger: the lock is still held after the setup ended')
+    finally:
+        for pid in open(os.path.join(w.stubs, 'lingering')).read().split():
+            try:
+                os.kill(int(pid), 9)
+            except OSError:
+                pass
+
+
+def test_remembers_install_folder():
+    # the AppImage opens an install outside the default folder from ${XDG_CONFIG_HOME:-~/.config}/ssxot-setup/install-path
+    w = World()
+    conf = os.path.join(w.root, "config 'home'", 'ssxot-setup', 'install-path')
+    rc, _ = w.run(STUB_PULL_RC='125')
+    check(rc == 1 and not os.path.exists(conf), 'remember: written by a failed setup')
+    rc, _ = w.run()
+    check(rc == 0, 'remember: exit %d\n%s' % (rc, w.out))
+    check(os.path.isfile(conf) and open(conf).read() == w.install + '\n', 'remember: %r' %
+          (open(conf).read() if os.path.isfile(conf) else None))
+    # no XDG_CONFIG_HOME: ~/.config
+    w2 = World()
+    rc, _ = w2.run(XDG_CONFIG_HOME='')
+    conf = os.path.join(w2.root, '.config', 'ssxot-setup', 'install-path')
+    check(rc == 0 and os.path.isfile(conf) and open(conf).read() == w2.install + '\n', 'remember, ~/.config: rc %d' % rc)
 
 
 if __name__ == '__main__':

@@ -293,6 +293,8 @@ else()
     endif()
     # The release tree check: no game code or data in the AppImage (tools/release/check_release_tree.sh).
     add_test(NAME release_tree_test COMMAND bash ${CMAKE_SOURCE_DIR}/tests/release_tree_test.sh)
+    # Which install the setup AppImage opens (tools/release/AppRun).
+    add_test(NAME apprun_test COMMAND bash ${CMAKE_SOURCE_DIR}/tests/apprun_test.sh)
 endif()
 
 # ── Game-specific additions ─────────────────────────────────────

@@ -29,14 +29,15 @@ if ! mkdir -p "$WORK" 2>/dev/null; then
     exit 1
 fi
 LOG="$WORK/setup.log"
-# One setup at a time: two would write the same work folder.
+# What plain mv/cp/ln/mkdir print goes to the log too. Started before the lock, so tee does not hold it.
+exec 2> >(tee -a "$LOG" >&2)
+# One setup at a time: two would write the same work folder. Commands get no fd 9 (9>&-): a child
+# that outlives this run (conmon, a container) must not keep the next one out.
 exec 9> "$WORK/lock"
 if ! flock -n 9; then
     echo "@@error Another setup is already running. Wait for it to finish, then try again."
     exit 1
 fi
-# What plain mv/cp/ln/mkdir print goes to the log too.
-exec 2> >(tee -a "$LOG" >&2)
 SRCDIR="$WORK/src"          # ssxot-recomp/ and xboxrecomp-ssxot/ side by side, as setup.sh expects
 R="$SRCDIR/ssxot-recomp"
 OUT="$SRCDIR/build-out"     # collect_libs.sh output, inside the folder mounted in the image
@@ -54,7 +55,7 @@ trap 'fail "The setup stopped unexpectedly (line $LINENO). The log has the detai
 # Command output goes to the log only; ninja's [n/N] lines also become @@progress.
 run() {
     local p last=-1
-    "$@" 2>&1 | while IFS= read -r l; do
+    "$@" 2>&1 9>&- | while IFS= read -r l; do
         printf '%s\n' "$l" >> "$LOG"
         if [[ $l =~ ^\[([0-9]+)/([0-9]+)\] ]]; then
             p=$((100 * BASH_REMATCH[1] / BASH_REMATCH[2]))
@@ -135,10 +136,10 @@ export PATH="$WORK/bin:$PATH"
 init_checked=""
 check_init() {
     local out
-    if out="$("$PODMAN" run --rm --init "$IMG" true 2>&1)"; then init_checked=1; return 0; fi
+    if out="$("$PODMAN" run --rm --init "$IMG" true 2>&1 9>&-)"; then init_checked=1; return 0; fi
     printf '%s\n' "$out" >> "$LOG"
     case "$out" in
-        *catatonit* | *init*) fail "Podman's init helper (catatonit) is missing. Install the catatonit package with your \
+        *catatonit* | *container-init*) fail "Podman's init helper (catatonit) is missing. Install the catatonit package with your \
 package manager (sudo apt install catatonit, sudo dnf install catatonit or sudo pacman -S catatonit), then try again." ;;
         *) fail "Podman could not start the build tools: $(printf '%s\n' "$out" | tail -n 1)" ;;
     esac
@@ -271,4 +272,9 @@ fi
 if [ -d "$OLD" ]; then carry_over "$OLD" "$INSTALL"; rm -rf "$OLD"; fi
 rm -f "$SWAP_MARK"
 printf '%s\n' "$VERSION" > "$INSTALL/bin/setup-version"
+# The AppImage opens this install on its next start (AppRun), wherever it is.
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ssxot-setup"
+if ! { mkdir -p "$CONF" && printf '%s\n' "$INSTALL" > "$CONF/install-path"; }; then
+    say "Could not write $CONF/install-path: the next start shows the setup page, with Install to on the default folder."
+fi
 say "@@done $INSTALL"

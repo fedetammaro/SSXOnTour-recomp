@@ -664,7 +664,7 @@ static int has_iso_suffix(const char *p)
 /* "Game files" and "Install to" rows, checked as they are typed. */
 static void setup_check(void)
 {
-    char p[PATH_MAX], ver[PATH_MAX + 32];
+    char p[PATH_MAX];
     struct stat st;
 
     if (!*s_path) {
@@ -700,15 +700,28 @@ static void setup_check(void)
         return;
     }
     s_install_ok = 1;
-    snprintf(ver, sizeof ver, "%s/bin/setup-version", s_install);
-    if (setup_version_matches(s_install, s_version))
+    switch (setup_install_kind(s_install, s_version)) {
+    case SI_SAME:
         snprintf(s_install_status, sizeof s_install_status,
                  "This version (%s) is already installed there. Building again replaces it.", s_version);
-    else if (file_exists(ver))
+        break;
+    case SI_OTHER_VERSION:
         snprintf(s_install_status, sizeof s_install_status, "A different version is installed there. "
                  "Update keeps your settings, mod order and saves.");
-    else
+        break;
+    case SI_GAME:
+        snprintf(s_install_status, sizeof s_install_status, "A game is already installed there. "
+                 "Build replaces it and keeps your settings, mod order and saves.");
+        break;
+    case SI_FOREIGN:
+        snprintf(s_install_status, sizeof s_install_status,
+                 "This folder already holds other files. Pick an empty folder or a new name.");
+        s_install_ok = 0;
+        break;
+    case SI_NEW:
         snprintf(s_install_status, sizeof s_install_status, "The game will be installed in this folder.");
+        break;
+    }
 }
 
 static const char *build_label(void)
@@ -975,7 +988,7 @@ static void setup_init(const char *bundle)
     }
     if ((v = getenv("SSXOT_INSTALL")) && *v)
         snprintf(s_install, sizeof s_install, "%s", v);
-    else
+    else if (!setup_remembered_install(s_install, sizeof s_install))
         snprintf(s_install, sizeof s_install, "%s/Games/SSX On Tour", home ? home : "");
     if ((v = getenv("SSXOT_WORK")) && *v)
         snprintf(s_work, sizeof s_work, "%s", v);
@@ -1409,6 +1422,7 @@ static int draw_setup(void)
         if (button(WIN_W - L - 96, y, 96, RH, "Browse...", 0, 1)
             && pick_path(picked, sizeof picked, s_install, "Choose where to install SSX On Tour", 0) > 0) {
             snprintf(s_install, sizeof s_install, "%s", picked);
+            setup_pick_install(s_install, sizeof s_install, s_version);
             update_status();
         }
         y += RH + 6;
@@ -1457,6 +1471,10 @@ static int draw_setup(void)
         snprintf(line, sizeof line, "To start it from Steam: in Desktop Mode, choose \"Add a Non-Steam Game\" "
                  "in Steam's Games menu, then Browse to \"%s/Play SSX On Tour.sh\".", s_done_dir);
         y += text(s_font, line, L, y, C_TEXT, 0, TW);
+        y += 8;
+        snprintf(line, sizeof line, "The setup keeps its work folder (%s) and the 3.9 GB build image for the next "
+                 "update. You can delete them to free space.", s_work);
+        y += text(s_font, line, L, y, C_DIM, 0, TW);
         y += 18;
         if (button(WIN_W - L - 130, y, 130, 32, "Play", 1, 1))
             setup_play();

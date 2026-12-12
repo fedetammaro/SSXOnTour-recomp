@@ -2,10 +2,13 @@
 #include "setup_proto.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static void copy_text(char *dst, size_t n, const char *src)
 {
@@ -71,4 +74,63 @@ int setup_version_matches(const char *install_dir, const char *version)
         return 0;
     line[strcspn(line, "\r\n")] = 0;
     return !strcmp(line, version);
+}
+
+SetupInstallKind setup_install_kind(const char *dir, const char *version)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    struct dirent *e;
+    DIR *d;
+    int empty = 1;
+    if (stat(dir, &st) != 0)
+        return SI_NEW;
+    if (!S_ISDIR(st.st_mode))
+        return SI_FOREIGN;
+    if ((d = opendir(dir))) {
+        while (empty && (e = readdir(d)))
+            empty = !strcmp(e->d_name, ".") || !strcmp(e->d_name, "..");
+        closedir(d);
+    }
+    if (empty)
+        return SI_NEW;
+    snprintf(path, sizeof path, "%s/Play SSX On Tour.sh", dir);
+    if (access(path, F_OK))
+        return SI_FOREIGN;
+    if (setup_version_matches(dir, version))
+        return SI_SAME;
+    snprintf(path, sizeof path, "%s/bin/setup-version", dir);
+    return access(path, F_OK) ? SI_GAME : SI_OTHER_VERSION;
+}
+
+void setup_pick_install(char *dir, size_t n, const char *version)
+{
+    size_t len = strlen(dir);
+    struct stat st;
+    if (setup_install_kind(dir, version) == SI_FOREIGN && stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
+        snprintf(dir + len, n - len, "%sSSX On Tour", len && dir[len - 1] == '/' ? "" : "/");
+}
+
+int setup_remembered_install(char *out, size_t n)
+{
+    char path[PATH_MAX], line[PATH_MAX];
+    const char *conf = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+    struct stat st;
+    FILE *f;
+    int ok;
+    if (conf && *conf)
+        snprintf(path, sizeof path, "%s/ssxot-setup/install-path", conf);
+    else
+        snprintf(path, sizeof path, "%s/.config/ssxot-setup/install-path", home ? home : "");
+    if (!(f = fopen(path, "r")))
+        return 0;
+    ok = fgets(line, sizeof line, f) != NULL;
+    fclose(f);
+    if (!ok)
+        return 0;
+    line[strcspn(line, "\r\n")] = 0;
+    if (!*line || stat(line, &st) != 0 || !S_ISDIR(st.st_mode) || strlen(line) >= n)
+        return 0;
+    memcpy(out, line, strlen(line) + 1);
+    return 1;
 }
