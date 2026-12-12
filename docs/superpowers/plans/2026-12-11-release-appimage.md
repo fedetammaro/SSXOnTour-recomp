@@ -66,6 +66,23 @@ SDK, mksquashfs + AppImage type-2 runtime, CMake/ctest.
 - [ ] **Step 5:** Check `~/Games/SSX On Tour/` and `~/.local/share/xboxrecomp/` are unchanged (compare a
   `find -printf '%p %s %T@'` list taken before Step 1). Remove `~/.cache/ssxot-gate/` (keep the image: Task 6 reuses it).
 
+### Task 0b: Toolkit runs on the image's Python 3.9 (added after Task 0)
+
+**Files:**
+- Modify: `../xboxrecomp-ssxot` branch `ssxot/backports`, `tools/recomp/function_split.py`
+- Modify: `patches/xboxrecomp-local.patch` (regenerated)
+
+- [ ] **Step 1 (red):** In the sniper image (already pulled), with the toolkit mounted read-only,
+  `python3 -c "import sys; sys.path.insert(0,'tools/recomp'); import function_split"`. Expected: TypeError on the
+  `str | Callable[...]` annotation (Task 0 saw it on Python 3.9.2).
+- [ ] **Step 2:** Add `from __future__ import annotations` at the top of `function_split.py`; commit on
+  `ssxot/backports`. Grep the toolkit's `tools/` for other `X | Y` annotations, `match` statements and other 3.10+
+  syntax; fix the same way only what 3.9 fails on.
+- [ ] **Step 3 (green):** Step 1's command passes in the image; the toolkit's own Python tests still pass on the host.
+- [ ] **Step 4:** Regenerate the patch byte-exact:
+  `git diff --src-prefix=i/ --dst-prefix=w/ 193e299 HEAD > ../ssxot-recomp/patches/xboxrecomp-local.patch`, then
+  `git apply --reverse --check` and a fresh-base tree compare. Commit the patch in this repo.
+
 ### Task 1: Disc image reader and the shared XBE check
 
 **Files:**
@@ -132,7 +149,8 @@ SDK, mksquashfs + AppImage type-2 runtime, CMake/ctest.
   written last.
 
 Driver steps (each skipped when `<work>/done-<n>` exists and its inputs are unchanged): 1 podman and free space;
-2 copy the bundled sources to the work folder; 3 game files (link a folder's contents as `linux-setup.sh` does;
+2 copy the bundled sources to the work folder; 3 game files (link a folder's contents as `linux-setup.sh` does, except `default.xbe`, which is
+copied: `regen.sh` needs a real file and writes `default_analysis.json` next to it, never into the player's folder;
 extract an `.iso` to `<work>/game`); 4 `check_xbe.py`; 5 pull the image; 6 toolkit venv + regen inside the image;
 7 `build_portable.sh`; 8 `collect_libs.sh` in the image; 9 `make_bundle.sh` into `<install>.new` seeded with the old
 folder's `bin/launcher.ini` and `mods/load-order.txt`, then swap (old folder renamed `<install>.old`, removed only
