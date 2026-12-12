@@ -23792,10 +23792,10 @@ index 0000000..c0997b0
 +    raise SystemExit(main())
 diff --git i/tools/recomp/function_split.py w/tools/recomp/function_split.py
 new file mode 100644
-index 0000000..e629e0a
+index 0000000..c8054b7
 --- /dev/null
 +++ w/tools/recomp/function_split.py
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,376 @@
 +"""Split a huge generated function into chunk functions (--split-functions).
 +
 +MSVC's optimiser takes time that grows much faster than a function's size,
@@ -23822,6 +23822,9 @@ index 0000000..e629e0a
 +chunk's dead frame), a local's address used other than as a call argument,
 +or a declaration in the body at function level.
 +"""
++
++from __future__ import annotations
++
 +import re
 +from collections.abc import Callable
 +
