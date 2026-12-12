@@ -82,15 +82,19 @@ elif [ -d "$SRC" ]; then
     done
     echo "game/: ${orig:+default.xbe_orig as }$xbe copied, the rest linked from $SRC"
 else
-    [ -e "$GAME" ] && { echo "game/ exists but has no default.xbe: move it away first" >&2; exit 1; }
+    [ -e "$GAME" ] && { echo "game/ exists but has no default.xbe (an unfinished earlier run?): move it away first" >&2; exit 1; }
     mkdir "$GAME"
+    # game/ is ours from here: a failed or interrupted extraction must not leave it behind
+    trap 'rm -rf "$GAME"; exit 130' INT TERM
     if command -v extract-xiso >/dev/null; then
-        extract-xiso -x "$SRC" -d "$GAME"
+        extract=(extract-xiso -x "$SRC" -d "$GAME")
     elif command -v xdvdfs >/dev/null; then
-        xdvdfs unpack "$SRC" "$GAME"
+        extract=(xdvdfs unpack "$SRC" "$GAME")
     else
-        python3 -I "$HERE/tools/xiso_extract.py" "$SRC" "$GAME" || { rm -rf "$GAME"; exit 1; }
+        extract=(python3 -I "$HERE/tools/xiso_extract.py" "$SRC" "$GAME")
     fi
+    "${extract[@]}" || { rm -rf "$GAME"; exit 1; }
+    trap - INT TERM
 fi
 XBE="$GAME/default.xbe"
 [ -e "$XBE" ] || XBE="$GAME/DEFAULT.XBE"

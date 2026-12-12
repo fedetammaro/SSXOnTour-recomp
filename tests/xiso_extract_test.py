@@ -152,18 +152,48 @@ def test_empty_file():
 def test_truncated_and_bad_names():
     with tempfile.TemporaryDirectory() as t:
         iso, out = os.path.join(t, 'a.iso'), os.path.join(t, 'o')
+        _, rs, _, _ = image({'big': b'x' * 10000})
         write_image(iso, {'big': b'x' * 10000})
-        size = os.path.getsize(iso)
-        with open(iso, 'r+b') as f:
-            f.truncate(size - 4096)  # the file's data runs past the end
+        with open(iso, 'r+b') as f:  # the entry's size now runs past the end of the image
+            f.seek(rs * SECTOR + 8)
+            f.write(struct.pack('<I', 10000 + 8 * SECTOR))
         r = run(iso, out)
-        check(r.returncode == 1 and 'truncated' in r.stderr, 'truncated: %r' % r.stderr)
+        check(r.returncode == 1 and r.stderr.strip().endswith('image truncated: big'), 'file past EOF: %r' % r.stderr)
+        check(not os.path.exists(out), 'file past EOF: nothing written')
+        write_image(iso, {'big': b'x' * 10000})
+        with open(iso, 'r+b') as f:  # the root directory itself cut off
+            f.truncate(rs * SECTOR)
+        r = run(iso, out)
+        check(r.returncode == 1 and 'image truncated: directory' in r.stderr, 'directory cut: %r' % r.stderr)
         for placeholder, bad in (('a.b', b'a/b'), ('xx', b'..')):
             write_image(iso, {placeholder: b'1'})
             data = open(iso, 'rb').read().replace(placeholder.encode(), bad)
             open(iso, 'wb').write(data)
             r = run(iso, out)
             check(r.returncode == 1 and 'bad name' in r.stderr, 'bad name %r: %r' % (bad, r.stderr))
+
+
+def test_directory_loops():
+    with tempfile.TemporaryDirectory() as t:
+        iso, out = os.path.join(t, 'a.iso'), os.path.join(t, 'o')
+        _, rs, _, _ = image({'d/f': b'1'})
+        write_image(iso, {'d/f': b'1'})
+        with open(iso, 'r+b') as f:  # the root's subdirectory entry points back at the root
+            f.seek(rs * SECTOR + 4)
+            f.write(struct.pack('<I', rs))
+        r = run(iso, out)
+        check(r.returncode == 1 and 'loop in directory' in r.stderr and 'Traceback' not in r.stderr,
+              'cycle to root: %r' % r.stderr)
+        files = {'a/f': b'1', 'b/f': b'2'}
+        _, rs, _, _ = image(files)
+        write_image(iso, files)
+        with open(iso, 'r+b') as f:  # both subdirectory entries (at 0 and 16) share one directory sector
+            f.seek(rs * SECTOR + 20)
+            other = f.read(4)
+            f.seek(rs * SECTOR + 4)
+            f.write(other)
+        r = run(iso, out)
+        check(r.returncode == 1 and 'loop in directory' in r.stderr, 'shared directory: %r' % r.stderr)
 
 
 for name, fn in list(globals().items()):

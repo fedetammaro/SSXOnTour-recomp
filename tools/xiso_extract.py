@@ -32,10 +32,13 @@ def _read(f, size, pos, what):
     return data
 
 
-def _walk(f, vol, sector, size, rel):
+def _walk(f, vol, sector, size, rel, dirs):
     """Yield (path parts, sector, size, is_dir) for the directory at `sector`, depth first."""
     if size == 0:
         return
+    if sector in dirs:  # also catches two entries sharing one directory
+        raise ValueError('loop in directory ' + '/'.join(rel))
+    dirs.add(sector)
     d = _read(f, size, vol + sector * SECTOR, 'directory ' + '/'.join(rel))
     seen = set()
     todo = [0]
@@ -56,7 +59,7 @@ def _walk(f, vol, sector, size, rel):
             if nxt:
                 todo.append(nxt * 4)
         if attr & 0x10:
-            yield from _walk(f, vol, sec, fsize, rel + [name])
+            yield from _walk(f, vol, sec, fsize, rel + [name], dirs)
         else:
             yield rel + [name], sec, fsize
 
@@ -69,7 +72,7 @@ def extract(iso_path, out_dir):
         f.seek(vol + 32 * SECTOR + len(MAGIC))
         root, rsize = struct.unpack('<II', f.read(8))
         total = os.fstat(f.fileno()).st_size
-        files = list(_walk(f, vol, root, rsize, []))
+        files = list(_walk(f, vol, root, rsize, [], set()))
         for parts, sec, size in files:  # check everything before writing anything
             if vol + sec * SECTOR + size > total:
                 raise ValueError('image truncated: %s' % '/'.join(parts))
