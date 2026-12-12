@@ -39,6 +39,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <spawn.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -327,6 +328,16 @@ static int pick_path(char *out, size_t n, const char *cur, const char *title, in
     return rc < 0 ? -1 : rc == 0 && *out;
 }
 
+/* Picked the disc's root with the game one level down? Use that folder. */
+static void into_game_dir(char *dir, size_t n)
+{
+    char xbe[PATH_MAX + 16], sub[PATH_MAX + 24];
+    snprintf(xbe, sizeof xbe, "%s/default.xbe", dir);
+    snprintf(sub, sizeof sub, "%s/game/default.xbe", dir);
+    if (!file_exists(xbe) && file_exists(sub))
+        strncat(dir, "/game", n - strlen(dir) - 1);
+}
+
 static void browse(void)
 {
     char out[PATH_MAX];
@@ -341,14 +352,7 @@ static void browse(void)
     }
     if (rc == 0)
         return;                         /* cancelled */
-    {
-        /* Picked the disc's root with the game one level down? Use it. */
-        char xbe[PATH_MAX + 16], sub[PATH_MAX + 24];
-        snprintf(xbe, sizeof xbe, "%s/default.xbe", out);
-        snprintf(sub, sizeof sub, "%s/game/default.xbe", out);
-        if (!file_exists(xbe) && file_exists(sub))
-            strncat(out, "/game", sizeof out - strlen(out) - 1);
-    }
+    into_game_dir(out, sizeof out);
     snprintf(s_path, sizeof s_path, "%s", out);
     update_status();
 }
@@ -643,6 +647,8 @@ static char s_install_status[PATH_MAX + 128];
 static int s_install_ok, s_setup = SS_IDLE;
 static pid_t s_drv = -1;                /* the driver, leader of its own process group */
 static int s_drv_fd = -1;               /* its stdout and stderr, non-blocking */
+static int s_drv_reaped, s_drv_status;  /* it exited (its status), its output may still come */
+static Uint32 s_drain_until;            /* then: read until end of file, at most until this */
 static char s_drv_buf[1024];
 static size_t s_drv_len;
 static int s_step, s_total, s_percent;
@@ -699,7 +705,7 @@ static void setup_check(void)
         snprintf(s_install_status, sizeof s_install_status,
                  "This version (%s) is already installed there. Building again replaces it.", s_version);
     else if (file_exists(ver))
-        snprintf(s_install_status, sizeof s_install_status, "An older version is installed there. "
+        snprintf(s_install_status, sizeof s_install_status, "A different version is installed there. "
                  "Update keeps your settings, mod order and saves.");
     else
         snprintf(s_install_status, sizeof s_install_status, "The game will be installed in this folder.");
@@ -713,9 +719,13 @@ static const char *build_label(void)
            : setup_version_matches(s_install, s_version) ? "Build again" : "Update";
 }
 
-static void setup_fail(const char *fmt, const char *a, const char *b)
+static void setup_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void setup_fail(const char *fmt, ...)
 {
-    snprintf(s_setup_msg, sizeof s_setup_msg, fmt, a, b);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_setup_msg, sizeof s_setup_msg, fmt, ap);
+    va_end(ap);
     s_setup = SS_ERROR;
 }
 
@@ -726,14 +736,32 @@ static void setup_start(void)
     posix_spawn_file_actions_t fa;
     posix_spawnattr_t at;
     int fds[2], rc;
+    /* The driver's environment: ours with SSXOT_BUNDLE, which Play's game must not inherit. */
+    static char bundle_var[PATH_MAX + 16];
+    char **env;
+    size_t ne = 0, k = 0;
 
     snprintf(drv, sizeof drv, "%s/ssxot-recomp/tools/release/setup_in_container.sh", s_bundle);
     s_step = s_total = s_percent = 0;
     s_step_text[0] = s_setup_msg[0] = s_done_dir[0] = 0;
     memset(s_log, 0, sizeof s_log);
     s_drv_len = 0;
+    s_drv_reaped = 0;
+    while (environ[ne])
+        ne++;
+    if (!(env = malloc((ne + 2) * sizeof *env))) {
+        setup_fail("The setup could not be started: out of memory.");
+        return;
+    }
+    snprintf(bundle_var, sizeof bundle_var, "SSXOT_BUNDLE=%s", s_bundle);
+    for (size_t i = 0; i < ne; i++)
+        if (strncmp(environ[i], "SSXOT_BUNDLE=", 13))
+            env[k++] = environ[i];
+    env[k++] = bundle_var;
+    env[k] = NULL;
     if (pipe2(fds, O_CLOEXEC)) {
-        setup_fail("The setup could not be started: %s%s", strerror(errno), "");
+        free(env);
+        setup_fail("The setup could not be started: %s", strerror(errno));
         return;
     }
     posix_spawn_file_actions_init(&fa);
@@ -743,8 +771,8 @@ static void setup_start(void)
     posix_spawnattr_init(&at);
     posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
     posix_spawnattr_setpgroup(&at, 0);
-    setenv("SSXOT_BUNDLE", s_bundle, 1);
-    rc = posix_spawn(&s_drv, drv, &fa, &at, argv, environ);
+    rc = posix_spawn(&s_drv, drv, &fa, &at, argv, env);
+    free(env);
     posix_spawnattr_destroy(&at);
     posix_spawn_file_actions_destroy(&fa);
     close(fds[1]);
@@ -810,39 +838,51 @@ static ssize_t setup_read(void)
     return r;
 }
 
-/* Whatever the driver wrote since the last frame; when it has ended, the result. */
+/* Whatever the driver wrote since the last frame; when it has ended and its
+ * output is all read, the result. Never blocks. */
 static void setup_poll(void)
 {
-    int status = 0, ended;
-
-    if (s_drv_fd < 0)
+    if (s_drv <= 0)
         return;
-    if (setup_read() < 0 && (errno == EAGAIN || errno == EINTR)) {
-        /* Still open, but the driver may have exited while a child (its stderr tee) holds the pipe. */
-        if (waitpid(s_drv, &status, WNOHANG) != s_drv)
-            return;
-        ended = 1;
-        setup_read();                   /* what it wrote just before it exited */
-    } else {
-        ended = 0;                      /* end of file: reap it below */
+    if (s_drv_fd >= 0) {
+        ssize_t r = setup_read();
+        if (r < 0 && errno != EAGAIN && errno != EINTR)
+            fprintf(stderr, "launcher: reading the setup's output: %s\n", strerror(errno));
+        if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) {
+            close(s_drv_fd);            /* end of file, or a read error: no more output */
+            s_drv_fd = -1;
+        }
+    }
+    if (!s_drv_reaped) {
+        pid_t w = waitpid(s_drv, &s_drv_status, WNOHANG);
+        if (w == 0)
+            return;                     /* still running */
+        if (w < 0)
+            s_drv_status = -1;
+        s_drv_reaped = 1;
+        s_drain_until = SDL_GetTicks() + 2000;
+    }
+    /* Its stderr tee writes this pipe before setup.log, so closing early would
+     * lose the last lines from the log too: wait for end of file, but not for a
+     * background child that keeps the pipe open. */
+    if (s_drv_fd >= 0 && !SDL_TICKS_PASSED(SDL_GetTicks(), s_drain_until))
+        return;
+    if (s_drv_fd >= 0) {
+        close(s_drv_fd);
+        s_drv_fd = -1;
     }
     if (s_drv_len) {
         s_drv_buf[s_drv_len] = 0;
         setup_line(s_drv_buf);
         s_drv_len = 0;
     }
-    close(s_drv_fd);
-    s_drv_fd = -1;
-    if (!ended && waitpid(s_drv, &status, 0) != s_drv)
-        status = -1;
     s_drv = -1;
-    if (*s_done_dir && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+    if (*s_done_dir && WIFEXITED(s_drv_status) && WEXITSTATUS(s_drv_status) == 0) {
         s_setup = SS_DONE;
     } else {
-        char code[32];
-        snprintf(code, sizeof code, "%d", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
         if (!*s_setup_msg)
-            setup_fail("The setup stopped without saying why (code %s).%s The log has the details.", code, "");
+            setup_fail("The setup stopped without saying why (code %d). The log has the details.",
+                       WIFEXITED(s_drv_status) ? WEXITSTATUS(s_drv_status) : -1);
         s_setup = SS_ERROR;
     }
 }
@@ -854,11 +894,12 @@ static void setup_stop(void)
     if (s_drv <= 0)
         return;
     kill(-s_drv, SIGTERM);
-    for (i = 0; i < 60 && waitpid(s_drv, NULL, WNOHANG) == 0; i++)
+    for (i = 0; i < 60 && !s_drv_reaped && waitpid(s_drv, NULL, WNOHANG) == 0; i++)
         SDL_Delay(50);
     kill(-s_drv, SIGKILL);              /* the group's stragglers, and the driver if it is still there */
     if (i == 60)
         waitpid(s_drv, NULL, 0);
+    s_drv_reaped = 1;
     s_drv = -1;
     if (s_drv_fd >= 0)
         close(s_drv_fd);
@@ -1345,9 +1386,10 @@ static int draw_setup(void)
         y += 24;
         text_field(W_PATH, L, y, TW - 2 * 104, RH, s_path);
         rc = 0;
-        if (button(WIN_W - L - 200, y, 96, RH, "Folder...", 0, 1))
-            rc = pick_path(picked, sizeof picked, s_path,
-                           "Choose the SSX On Tour game folder (with default.xbe and data)", 0);
+        if (button(WIN_W - L - 200, y, 96, RH, "Folder...", 0, 1)
+            && (rc = pick_path(picked, sizeof picked, s_path,
+                               "Choose the SSX On Tour game folder (with default.xbe and data)", 0)) > 0)
+            into_game_dir(picked, sizeof picked);
         if (button(WIN_W - L - 96, y, 96, RH, "Disc image...", 0, 1))
             rc = pick_path(picked, sizeof picked, s_path, "Choose the SSX On Tour disc image (.iso)", 1);
         if (rc > 0)
@@ -1579,18 +1621,18 @@ int main(int argc, char **argv)
 
     while (running) {
         SDL_Event e;
-        int want_play = 0, got = SDL_WaitEventTimeout(&e, s_drv > 0 ? 100 : 1000);
+        int want_play = 0, want_close = 0, got = SDL_WaitEventTimeout(&e, s_drv > 0 ? 100 : 1000);
         char *buf = s_focus == W_PATH ? s_path : s_focus == W_INSTALL ? s_install : NULL;
         if (!got)
             update_pads();              /* battery levels move without events */
         while (got) {
             switch (e.type) {
             case SDL_QUIT:
-                running = !may_close();
+                want_close = 1;         /* one click on X brings this and WINDOWEVENT_CLOSE */
                 break;
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_CLOSE)
-                    running = !may_close();
+                    want_close = 1;
                 else if (e.window.event == SDL_WINDOWEVENT_LEAVE)
                     s_mx = s_my = -1;
                 break;
@@ -1619,7 +1661,7 @@ int main(int argc, char **argv)
                         s_focus = W_NONE;
                         SDL_StopTextInput();
                     } else
-                        running = !may_close();
+                        want_close = 1;
                 } else if (buf && e.key.keysym.sym == SDLK_BACKSPACE) {
                     size_t n = strlen(buf);
                     if (e.key.keysym.mod & KMOD_CTRL)
@@ -1652,6 +1694,8 @@ int main(int argc, char **argv)
             }
             got = SDL_PollEvent(&e);
         }
+        if (want_close)
+            running = !may_close();
         if (!running)
             break;
         update_scale();
