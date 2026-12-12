@@ -282,6 +282,8 @@ else()
         add_test(NAME apt_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/apt_test.py)
         # Reading Xbox disc images without extra tools (tools/xiso_extract.py).
         add_test(NAME xiso_extract_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/xiso_extract_test.py)
+        # The setup driver (tools/release/setup_in_container.sh), with a stub podman.
+        add_test(NAME setup_driver_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/setup_driver_test.py)
         # The in-game graphics pages, made from the game's Options screen.
         add_test(NAME graphics_menu_mod_test
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/graphics_menu_mod_test.py)

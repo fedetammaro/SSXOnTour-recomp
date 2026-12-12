@@ -25,6 +25,8 @@ podman run --rm -v "$PARENT:$PARENT:z" -v "$SPV:$SPV:ro,z" -v "$TOOLS/glslc-preb
     cmake -S . -B build-portable -G Ninja -DCMAKE_BUILD_TYPE=Release > build-portable.cmake.log
     ninja -C build-portable ssxot_recomp launcher
 '
+# A report only: a player's machine may have no objdump (binutils).
+command -v objdump > /dev/null || exit 0
 for b in ssxot_recomp launcher; do
     v=$(objdump -T "$HERE/build-portable/$b" | grep -o 'GLIBC_[0-9.]*' | sort -t. -k2,2n -k3,3n -u | tail -1)
     echo "$b needs $v"
