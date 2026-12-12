@@ -248,13 +248,35 @@ after the swap).
   it offers Update, and the settings survive.
 - [ ] **Step 3:** Push the branch, open the PR on the fork (`-R fedetammaro/SSXOnTour-recomp`): work done, changed
   files, outcome (functional), setup page screenshots, and a Deck checklist with boxes. The checklist never touches
-  the existing install or saves: copy the AppImage to the Deck; Desktop Mode: start it from a terminal with
-  `SSXOT_INSTALL="$HOME/Games/SSX On Tour (setup test)" XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data"`, pick the game
-  files, Build (note the time), Play; add that folder's `Play SSX On Tour.sh` to Steam with launch options
-  `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data" %command%`, start it in Game Mode; start the AppImage again (same
-  variables): the launcher opens directly, the test folder's settings survive; `~/Games/SSX On Tour/` and
-  `~/.local/share/xboxrecomp/` unchanged; afterwards remove the test folder, the Steam shortcut and
-  `~/.cache/ssxot-gate/`.
+  the existing install or saves: `~/Games/SSX On Tour/` and `~/.local/share/xboxrecomp/` stay unchanged (compare
+  `find -printf '%p %s %T@'` lists taken before and after). Every AppImage start in it keeps
+  `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data"`: Play and the second start pass the environment to the game, and
+  without it the game would use the real saves. The boxes:
+  - [ ] Before: at least 10 GB free in `/home`. This run downloads the 3.9 GB build image again, into
+    `~/.cache/ssxot-gate/data/containers` (podman keeps its images under `XDG_DATA_HOME`); the Deck's own image
+    store is not used.
+  - [ ] Copy the AppImage to the Deck. Desktop Mode, from a terminal:
+    `SSXOT_INSTALL="$HOME/Games/SSX On Tour (setup test)" XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data" ./<AppImage>`;
+    pick the game files, Build (note the time), Play: the game starts.
+  - [ ] Stop and start again: Build, close the window mid-build and choose "Stop and close"; reopen the AppImage at
+    once (same variables) and press Build: it runs, or at worst says "Another setup is already running" for a few
+    seconds, and runs when pressed again.
+  - [ ] Add the test folder's `Play SSX On Tour.sh` to Steam with launch options
+    `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data" %command%`; start it in Game Mode.
+  - [ ] Start the AppImage again with the same variables: the test folder's launcher opens directly, its settings
+    survive.
+  - [ ] An install on another folder: start the AppImage with only `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data"`
+    (no `SSXOT_INSTALL`): it opens straight into the test folder's launcher (the setup remembered the folder in
+    `~/.config/ssxot-setup/install-path`). With an SD card in: one more Build with "Install to" on the card (for
+    example `/run/media/deck/<card>/SSX On Tour (setup test)`), then the same start opens the card's launcher.
+    Never press Build with "Install to" on `~/Games/SSX On Tour` (the page then says "A game is already installed
+    there").
+  - [ ] `~/Games/SSX On Tour/` and `~/.local/share/xboxrecomp/` unchanged.
+  - [ ] Cleanup: remove the test folders, the Steam shortcut and `~/.config/ssxot-setup/`, then
+    `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data" podman unshare sh -c 'umount "$HOME/.cache/ssxot-gate/data/containers/storage/overlay" 2>/dev/null; rm -rf "$HOME/.cache/ssxot-gate"'`.
+    A plain `rm -rf`, and even a plain `podman unshare rm -rf`, fail with "Device or resource busy": podman
+    bind-mounts the store's overlay folder on itself. Never `podman system reset`: its runroot is shared with the
+    Deck's real store.
 
 ### Task 7: Release workflow (draft only)
 
