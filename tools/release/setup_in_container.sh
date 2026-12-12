@@ -29,6 +29,14 @@ if ! mkdir -p "$WORK" 2>/dev/null; then
     exit 1
 fi
 LOG="$WORK/setup.log"
+# One setup at a time: two would write the same work folder.
+exec 9> "$WORK/lock"
+if ! flock -n 9; then
+    echo "@@error Another setup is already running. Wait for it to finish, then try again."
+    exit 1
+fi
+# What plain mv/cp/ln/mkdir print goes to the log too.
+exec 2> >(tee -a "$LOG" >&2)
 SRCDIR="$WORK/src"          # ssxot-recomp/ and xboxrecomp-ssxot/ side by side, as setup.sh expects
 R="$SRCDIR/ssxot-recomp"
 OUT="$SRCDIR/build-out"     # collect_libs.sh output, inside the folder mounted in the image
@@ -98,6 +106,18 @@ command -v python3 > /dev/null || fail "Python 3 is needed and is not installed.
 if [ -e "$INSTALL" ] && { [ ! -d "$INSTALL" ] || { [ -n "$(ls -A "$INSTALL")" ] && [ ! -e "$INSTALL/Play SSX On Tour.sh" ]; }; }; then
     fail "The install folder $INSTALL already holds other files. Pick an empty folder or a new name."
 fi
+# <install>.old and <install>.new are ours only when an interrupted swap of this install left them (swap-target
+# names it); a folder the player made with such a name is never touched.
+SWAP_MARK="$WORK/swap-target"
+swap_is_ours() { [ -f "$SWAP_MARK" ] && [ "$(cat "$SWAP_MARK")" = "$INSTALL" ]; }
+no_foreign_swap_folders() {
+    local d
+    if swap_is_ours; then return 0; fi
+    for d in "$OLD" "$NEW"; do
+        if [ -e "$d" ] || [ -L "$d" ]; then fail "$d already exists, rename or remove it, then try again."; fi
+    done
+}
+no_foreign_swap_folders
 need_kb=$((MIN_GB * 1024 * 1024))
 if "$PODMAN" image exists "$IMG" 2>/dev/null; then need_kb=$((need_kb - 4 * 1024 * 1024)); fi  # the 3.9 GB image is there
 # shortcut: only the work folder's disk is checked; an install folder on another disk needs ~2 GB more there.
@@ -213,9 +233,11 @@ carry_over() {
     done
 }
 # A run stopped half-way here left the old folder beside the new one, or in its place.
-if [ -d "$OLD" ]; then
+no_foreign_swap_folders
+if swap_is_ours && [ -d "$OLD" ]; then
     if [ -e "$INSTALL" ]; then carry_over "$OLD" "$INSTALL"; rm -rf "$OLD"; else mv "$OLD" "$INSTALL"; fi
 fi
+printf '%s\n' "$INSTALL" > "$SWAP_MARK"
 rm -rf "$NEW"
 mkdir -p "$NEW/bin" "$NEW/mods"
 # make_bundle.sh keeps the settings and mods order already in its destination
@@ -225,7 +247,13 @@ if [ -f "$INSTALL/mods/load-order.txt" ]; then cp "$INSTALL/mods/load-order.txt"
 if [ -d "$INSTALL/mods/graphics-menu" ]; then mkdir "$NEW/mods/graphics-menu"; fi
 run "$R/tools/portable/make_bundle.sh" "$OUT" "$NEW" || fail "Installing the game failed. The log has the details."
 if [ -d "$INSTALL" ]; then mv "$INSTALL" "$OLD"; fi
-mv "$NEW" "$INSTALL"
+if ! mv "$NEW" "$INSTALL"; then
+    if [ -d "$OLD" ]; then
+        mv "$OLD" "$INSTALL" || fail "Installing failed, and your old game folder is now called $OLD. Rename it back to $INSTALL."
+    fi
+    fail "Installing the game failed. The log has the details."
+fi
 if [ -d "$OLD" ]; then carry_over "$OLD" "$INSTALL"; rm -rf "$OLD"; fi
+rm -f "$SWAP_MARK"
 printf '%s\n' "$VERSION" > "$INSTALL/bin/setup-version"
 say "@@done $INSTALL"

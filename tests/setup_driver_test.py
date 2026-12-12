@@ -1,5 +1,6 @@
 """tools/release/setup_in_container.sh: the setup driver, with a stub podman that runs the image's commands on
 this machine (stub cmake/ninja, a fake toolkit Python) and a made-up XBE. No game data, no network."""
+import fcntl
 import hashlib
 import json
 import os
@@ -179,7 +180,7 @@ def test_no_podman():
     expect_error(w, rc, ['apt', 'dnf', 'pacman', 'podman'], 'no podman')
     check(not os.path.exists(w.install), 'no podman: install folder made')
     left = os.listdir(w.work) if os.path.exists(w.work) else []
-    check(left in ([], ['setup.log']), 'no podman: work folder holds %s' % left)
+    check(sorted(left) in ([], ['lock'], ['lock', 'setup.log']), 'no podman: work folder holds %s' % left)
 
 
 def test_low_disk():
@@ -267,6 +268,8 @@ def test_update_keeps_settings():
 def test_interrupted_swap():
     # stopped between the two renames: only the old folder is left
     w = World()
+    os.makedirs(w.work)
+    open(os.path.join(w.work, 'swap-target'), 'w').write(w.install + '\n')
     os.makedirs(os.path.join(w.install + '.old', 'bin'))
     open(os.path.join(w.install + '.old', 'Play SSX On Tour.sh'), 'w').write('old\n')
     open(os.path.join(w.install + '.old', 'bin', 'launcher.ini'), 'w').write('width=640\n')
@@ -275,6 +278,7 @@ def test_interrupted_swap():
     check(open(os.path.join(w.install, 'bin', 'launcher.ini')).read() == 'width=640\n', 'swap, old only: settings lost')
     check(not os.path.exists(w.install + '.old'), 'swap, old only: .old left')
     # stopped after the swap, before the player's files moved over
+    open(os.path.join(w.work, 'swap-target'), 'w').write(w.install + '\n')
     os.makedirs(os.path.join(w.install + '.old', 'texdump'))
     open(os.path.join(w.install + '.old', 'texdump', 'a.bmp'), 'w').write('t')
     rc, _ = w.run()
@@ -282,6 +286,65 @@ def test_interrupted_swap():
     p = os.path.join(w.install, 'texdump', 'a.bmp')
     check(os.path.isfile(p) and open(p).read() == 't', 'swap, both: texdump lost')
     check(not os.path.exists(w.install + '.old'), 'swap, both: .old left')
+
+
+def test_foreign_old_and_new():
+    # a folder the player made with the name of ours, with no swap marker: refused, left alone
+    for suffix in ('.old', '.new'):
+        w = World()
+        os.makedirs(w.install + suffix)
+        open(os.path.join(w.install + suffix, 'mine.txt'), 'w').write('keep')
+        rc, _ = w.run()
+        expect_error(w, rc, [suffix, 'rename or remove it'], 'foreign ' + suffix)
+        check(open(os.path.join(w.install + suffix, 'mine.txt')).read() == 'keep', 'foreign %s: touched' % suffix)
+        check(not os.path.exists(w.install), 'foreign %s: install written' % suffix)
+
+
+def test_swap_marker_of_another_install():
+    w = World()
+    os.makedirs(w.work)
+    open(os.path.join(w.work, 'swap-target'), 'w').write('/somewhere/else\n')
+    os.makedirs(w.install + '.old')
+    rc, _ = w.run()
+    expect_error(w, rc, ['.old', 'rename or remove it'], 'marker of another install')
+    check(os.path.isdir(w.install + '.old'), 'marker of another install: .old removed')
+
+
+def test_final_mv_fails_old_is_restored():
+    w = World()
+    assert w.run()[0] == 0
+    open(os.path.join(w.install, 'bin', 'launcher.ini'), 'w').write('width=640\n')
+    bad = os.path.join(w.root, 'bad mv')
+    os.makedirs(bad)
+    write_exe(os.path.join(bad, 'mv'), '#!/bin/sh\n'
+              'case "$1" in *.new) echo "mv: stub failure" >&2; exit 1;; esac\nexec /bin/mv "$@"\n')
+    rc, _ = w.run(PATH=bad + os.pathsep + os.environ['PATH'])
+    expect_error(w, rc, ['Installing the game failed'], 'final mv')
+    check(os.path.isfile(os.path.join(w.install, 'Play SSX On Tour.sh')), 'final mv: old game not put back')
+    check(open(os.path.join(w.install, 'bin', 'launcher.ini')).read() == 'width=640\n', 'final mv: settings lost')
+    check(not os.path.exists(w.install + '.old'), 'final mv: .old left')
+    check('stub failure' in open(os.path.join(w.work, 'setup.log')).read(), 'final mv: stderr not in setup.log')
+
+
+def test_stderr_in_log():
+    w = World()
+    os.makedirs(os.path.join(w.bundle, 'ssxot-recomp', 'unreadable'))
+    p = os.path.join(w.bundle, 'ssxot-recomp', 'unreadable', 'f')
+    open(p, 'w').write('x')
+    os.chmod(p, 0)
+    rc, _ = w.run()
+    check(rc == 1 and 'Permission denied' in open(os.path.join(w.work, 'setup.log')).read(),
+          'stderr in log: rc %d\n%s' % (rc, w.out))
+
+
+def test_concurrent_run():
+    w = World()
+    os.makedirs(w.work)
+    with open(os.path.join(w.work, 'lock'), 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        rc, _ = w.run()
+    expect_error(w, rc, ['already running'], 'concurrent')
+    check(w.run()[0] == 0, 'concurrent: no run after the lock was released')
 
 
 def test_install_folder_not_ours():
