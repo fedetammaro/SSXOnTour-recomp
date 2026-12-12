@@ -1538,6 +1538,16 @@ int main(int argc, char **argv)
 {
     char *slash;
     int running = 1, height = 760;
+    const char *host_ld = getenv("SSXOT_HOST_LD_LIBRARY_PATH");
+    /* The AppImage's AppRun puts its own libraries first for this launcher and keeps the machine's
+     * value here: what the launcher starts (the setup, file pickers, Play) gets the machine's back. */
+    if (host_ld) {
+        if (*host_ld)
+            setenv("LD_LIBRARY_PATH", host_ld, 1);
+        else
+            unsetenv("LD_LIBRARY_PATH");
+        unsetenv("SSXOT_HOST_LD_LIBRARY_PATH");
+    }
     if (!realpath("/proc/self/exe", s_dir) && !realpath(argv[0], s_dir))
         snprintf(s_dir, sizeof s_dir, ".");
     if ((slash = strrchr(s_dir, '/')) != NULL)

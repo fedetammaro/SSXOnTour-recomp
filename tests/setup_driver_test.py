@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+IMG = 'registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest'
 fails = 0
 roots = []  # temp folders, removed at the end even when a test raised
 
@@ -360,6 +361,16 @@ def test_install_folder_not_ours():
     rc, _ = w2.run()
     expect_error(w2, rc, ['already holds other files'], 'install path is a file')
     check(open(w2.install).read() == 'a file', 'install path is a file: touched')
+
+
+def test_containers_have_init():
+    # Stopping the setup kills podman, not the container (conmon lives on): with --init the container's
+    # main process gets the forwarded TERM and the container ends; bash as PID 1 would ignore it.
+    w = World()
+    rc, _ = w.run()
+    check(rc == 0, 'init: exit %d\n%s' % (rc, w.out))
+    runs = [a for a in map(json.loads, open(os.path.join(w.stubs, 'podman.log'))) if a[0] == 'run']
+    check(len(runs) >= 4 and all('--init' in a[:a.index(IMG)] for a in runs), 'init: runs %s' % runs)
 
 
 if __name__ == '__main__':

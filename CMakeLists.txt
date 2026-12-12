@@ -291,6 +291,8 @@ else()
         add_test(NAME graphics_menu_mod_test
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/graphics_menu_mod_test.py)
     endif()
+    # The release tree check: no game code or data in the AppImage (tools/release/check_release_tree.sh).
+    add_test(NAME release_tree_test COMMAND bash ${CMAKE_SOURCE_DIR}/tests/release_tree_test.sh)
 endif()
 
 # ── Game-specific additions ─────────────────────────────────────

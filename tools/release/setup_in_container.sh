@@ -62,7 +62,8 @@ run() {
         fi
     done
 }
-in_image() { run "$PODMAN" run --rm -v "$SRCDIR:$SRCDIR:z" -w "$R" "$IMG" "$@"; }
+# --init: a stopped setup kills podman, not the container (conmon lives on); the init passes TERM on and ends it.
+in_image() { run "$PODMAN" run --rm --init -v "$SRCDIR:$SRCDIR:z" -w "$R" "$IMG" "$@"; }
 
 KEY=""
 # begin <n> <text> <inputs...>: 0 if step n must run (announces it), 1 if it is done

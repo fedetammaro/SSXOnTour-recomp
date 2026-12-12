@@ -19,7 +19,7 @@ SPV="${SPV_DIR:-$HERE/build-portable-spv}"   # from tools/portable/prepare_spv.s
     || { echo "shaders changed since prepare_spv.sh: run it again" >&2; exit 1; }
 podman image exists "$IMG" || podman pull -q "$IMG" > /dev/null
 # The parent is mounted at the same path, so ../xboxrecomp resolves as on the host.
-podman run --rm -v "$PARENT:$PARENT:z" -v "$SPV:$SPV:ro,z" -v "$TOOLS/glslc-prebuilt:/usr/local/bin/glslc:ro,z" -w "$HERE" -e SPV_DIR="$SPV" "$IMG" bash -c '
+podman run --rm --init -v "$PARENT:$PARENT:z" -v "$SPV:$SPV:ro,z" -v "$TOOLS/glslc-prebuilt:/usr/local/bin/glslc:ro,z" -w "$HERE" -e SPV_DIR="$SPV" "$IMG" bash -c '
     set -e
     export CC=gcc-14 CXX=g++-14
     cmake -S . -B build-portable -G Ninja -DCMAKE_BUILD_TYPE=Release > build-portable.cmake.log
