@@ -31,8 +31,9 @@ git -C "$TK" cat-file -e "$(sed -n 's/^XBOXRECOMP_BASE=\([0-9a-f]*\).*/\1/p' "$H
     || die "no toolkit clone with the base commit at $TK (set XBOXRECOMP_DIR)"
 case "$HERE$TK" in *:*) die "podman's -v cannot mount a path with ':' in it" ;; esac
 VERSION="$(git -C "$HERE" describe --tags --always)"
+# The launcher and spv/ come from the working tree, the bundle and VERSION from HEAD: they must be the same.
 if [ -n "$(git -C "$HERE" status --porcelain --untracked-files=no)" ]; then
-    echo "note: uncommitted changes are not in the bundle (it is git archive HEAD)" >&2
+    die "uncommitted changes in $HERE: commit or stash them first (the bundle is made from the last commit)"
 fi
 mkdir -p "$CACHE" "$OUT"
 

@@ -131,6 +131,19 @@ mkdir -p "$WORK/bin"
 # build_portable.sh calls podman by name
 ln -sfn "$(command -v "$PODMAN")" "$WORK/bin/podman"
 export PATH="$WORK/bin:$PATH"
+# --init needs podman's init helper on this machine. Checked as soon as the image is here, never pulling early.
+init_checked=""
+check_init() {
+    local out
+    if out="$("$PODMAN" run --rm --init "$IMG" true 2>&1)"; then init_checked=1; return 0; fi
+    printf '%s\n' "$out" >> "$LOG"
+    case "$out" in
+        *catatonit* | *init*) fail "Podman's init helper (catatonit) is missing. Install the catatonit package with your \
+package manager (sudo apt install catatonit, sudo dnf install catatonit or sudo pacman -S catatonit), then try again." ;;
+        *) fail "Podman could not start the build tools: $(printf '%s\n' "$out" | tail -n 1)" ;;
+    esac
+}
+if "$PODMAN" image exists "$IMG" 2>/dev/null; then check_init; fi
 
 # ── 2. the build files ─────────────────────────────────────────────────
 bundle_sum="$(find "$BUNDLE/ssxot-recomp" "$BUNDLE/xboxrecomp-ssxot" "$BUNDLE/spv" -printf '%P %s %T@\n' | sort | sha256sum)"
@@ -200,6 +213,7 @@ if begin 5 "Downloading the build tools (about 4 GB, a few minutes)" "$IMG"; the
     fi
     finish 5
 fi
+if [ -z "$init_checked" ]; then check_init; fi
 
 # ── 6. translate the game's code (toolkit + regen, on the image's Python) ──
 if begin 6 "Translating the game's code (about 6 minutes)"; then

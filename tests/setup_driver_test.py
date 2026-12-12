@@ -38,6 +38,8 @@ if a[:1] == ['pull']:
         open(state, 'w').close()
         print('Copying blob sha256:0123')
     sys.exit(rc)
+if a[:1] == ['run'] and '--init' in a and os.environ.get('STUB_NO_INIT'):
+    sys.exit('Error: container create failed: could not find catatonit: no such file or directory')  # podman's words
 if a[:1] == ['run']:
     i, cwd, env = 1, None, dict(os.environ)
     while a[i].startswith('-'):
@@ -371,6 +373,20 @@ def test_containers_have_init():
     check(rc == 0, 'init: exit %d\n%s' % (rc, w.out))
     runs = [a for a in map(json.loads, open(os.path.join(w.stubs, 'podman.log'))) if a[0] == 'run']
     check(len(runs) >= 4 and all('--init' in a[:a.index(IMG)] for a in runs), 'init: runs %s' % runs)
+
+
+def test_no_init_helper():
+    # podman --init needs catatonit on the machine: say so, once the image is there (never pull early).
+    w = World()
+    rc, _ = w.run(STUB_NO_INIT='1')
+    expect_error(w, rc, ['catatonit', 'package'], 'no init, image pulled by this run')
+    check(w.steps == [1, 2, 3, 4, 5], 'no init, after the pull: steps %s' % w.steps)
+    check(w.pulls() == 1, 'no init: %d pulls' % w.pulls())
+    w2 = World()
+    open(os.path.join(w2.stubs, 'pulled'), 'w').close()
+    rc, _ = w2.run(STUB_NO_INIT='1')
+    expect_error(w2, rc, ['catatonit', 'package'], 'no init, image already there')
+    check(w2.steps == [1], 'no init, image there: steps %s' % w2.steps)
 
 
 if __name__ == '__main__':

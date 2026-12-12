@@ -17,7 +17,8 @@ if ! out="$("$CHECK" "$clean" 2>&1)"; then fail "clean tree rejected: $out"; fi
 # Each forbidden path alone, deep in the tree.
 for p in "src/recomp/gen/" "bundle/ssxot-recomp/game/" "x/decomp/" "a b/default.xbe" "default.xbe_orig" \
          "data/My Track.big" "data/fe.viv" "bundle/mods/graphics-menu/" "mods/graphics-menu-old/" \
-         "mods/shop-preview/" "mods/shop-preview copy/"; do
+         "mods/shop-preview/" "mods/shop-preview copy/" "DEFAULT.XBE" "data/FE.BIG" "data/Menu.Viv" "Game/" \
+         "SRC/Recomp/Gen/" "Decomp/" "mods/Graphics-Menu/" "MODS/Shop-Preview/" "default.XBE_ORIG"; do
     t="$T/case"
     rm -rf "$t"
     case "$p" in
