@@ -1,0 +1,47 @@
+# On a version tag: build the setup AppImage and attach it to a DRAFT release.
+# A person publishes the draft. The runner has no game files: build_appimage.sh
+# runs check_release_tree.sh and stops if the AppDir holds game code or data.
+name: Release AppImage
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      # Next to the toolkit: scripts/setup.sh clones ../xboxrecomp-ssxot.
+      - uses: actions/checkout@v4
+        with:
+          path: ssxot-recomp
+          lfs: true        # tools/release/ssxot.png is the AppImage icon
+          fetch-depth: 0   # build_appimage.sh names the file with git describe --tags
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            podman squashfs-tools glslc cmake ninja-build pkg-config curl python3-venv \
+            libsdl2-dev libsdl2-ttf-dev libfontconfig-dev libepoxy-dev libssl-dev libvulkan-dev
+
+      - name: Toolkit
+        working-directory: ssxot-recomp
+        run: scripts/setup.sh
+
+      # Configures build-linux and runs prepare_spv.sh (shaders) itself.
+      - name: Build the AppImage
+        working-directory: ssxot-recomp
+        run: tools/release/build_appimage.sh
+
+      - name: Draft release
+        working-directory: ssxot-recomp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            build-appimage/SSX_On_Tour-setup-*-x86_64.AppImage
