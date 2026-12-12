@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SSX On Tour
+Comment=Build SSX On Tour for Linux from your own game files, then play it
+Exec=AppRun
+Icon=ssxot
+Categories=Game;
+Terminal=false

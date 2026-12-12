@@ -17,17 +17,28 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PARENT="$(dirname "$HERE")"
 TK="$PARENT/xboxrecomp-ssxot"
 
-if [ ! -d "$TK/.git" ]; then
-    git clone "$XBOXRECOMP_URL" "$TK"
-fi
-if [ -z "$(git -C "$TK" status --porcelain --untracked-files=no)" ]; then
-    git -C "$TK" checkout -q "$XBOXRECOMP_BASE"
-    git -C "$TK" apply "$HERE/patches/xboxrecomp-local.patch"
-    echo "toolkit: $XBOXRECOMP_BASE + local patch applied"
-elif git -C "$TK" apply --reverse --check "$HERE/patches/xboxrecomp-local.patch" 2>/dev/null; then
-    echo "toolkit: local patch already applied"
+# A toolkit that arrives already patched (setup AppImage) carries a marker:
+# one line, XBOXRECOMP_BASE+sha256 of the patch. No git, nothing to apply.
+if [ -f "$TK/.ssxot-toolkit" ]; then
+    PATCH_SHA="$(sha256sum "$HERE/patches/xboxrecomp-local.patch" | cut -d' ' -f1)"
+    if [ "$(cat "$TK/.ssxot-toolkit")" != "$XBOXRECOMP_BASE+$PATCH_SHA" ]; then
+        echo "bundled toolkit does not match this repo" >&2
+        exit 1
+    fi
+    echo "toolkit: bundled, patch ${PATCH_SHA:0:12}"
 else
-    echo "toolkit has other local changes; leaving it alone" >&2
+    if [ ! -d "$TK/.git" ]; then
+        git clone "$XBOXRECOMP_URL" "$TK"
+    fi
+    if [ -z "$(git -C "$TK" status --porcelain --untracked-files=no)" ]; then
+        git -C "$TK" checkout -q "$XBOXRECOMP_BASE"
+        git -C "$TK" apply "$HERE/patches/xboxrecomp-local.patch"
+        echo "toolkit: $XBOXRECOMP_BASE + local patch applied"
+    elif git -C "$TK" apply --reverse --check "$HERE/patches/xboxrecomp-local.patch" 2>/dev/null; then
+        echo "toolkit: local patch already applied"
+    else
+        echo "toolkit has other local changes; leaving it alone" >&2
+    fi
 fi
 
 # Python venv with capstone. This WSL box had no pip and no ensurepip, so the
