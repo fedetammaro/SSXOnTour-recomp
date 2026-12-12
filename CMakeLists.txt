@@ -280,6 +280,8 @@ else()
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/shop_preview_mod_test.py)
         # Reading and editing menu movies (tools/apt.py).
         add_test(NAME apt_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/apt_test.py)
+        # Reading Xbox disc images without extra tools (tools/xiso_extract.py).
+        add_test(NAME xiso_extract_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/xiso_extract_test.py)
         # The in-game graphics pages, made from the game's Options screen.
         add_test(NAME graphics_menu_mod_test
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/graphics_menu_mod_test.py)

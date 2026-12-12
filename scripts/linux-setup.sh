@@ -7,7 +7,7 @@
 #    (it never runs sudo itself),
 # 2. puts the game in game/: from a folder, default.xbe is copied and the rest
 #    linked (regen writes beside the XBE, never into your rip); an ISO is
-#    extracted (extract-xiso or xdvdfs),
+#    extracted (extract-xiso, xdvdfs or tools/xiso_extract.py),
 # 3. checks default.xbe is SSX On Tour, the build this project was made for,
 # 4. runs scripts/setup.sh, scripts/regen.sh and the CMake/Ninja build.
 #
@@ -82,43 +82,21 @@ elif [ -d "$SRC" ]; then
     done
     echo "game/: ${orig:+default.xbe_orig as }$xbe copied, the rest linked from $SRC"
 else
-    mkdir -p "$GAME"
+    [ -e "$GAME" ] && { echo "game/ exists but has no default.xbe: move it away first" >&2; exit 1; }
+    mkdir "$GAME"
     if command -v extract-xiso >/dev/null; then
         extract-xiso -x "$SRC" -d "$GAME"
     elif command -v xdvdfs >/dev/null; then
         xdvdfs unpack "$SRC" "$GAME"
     else
-        rmdir "$GAME"
-        echo "to read a disc image, install extract-xiso or xdvdfs, or extract it and pass the folder" >&2
-        exit 1
+        python3 -I "$HERE/tools/xiso_extract.py" "$SRC" "$GAME" || { rm -rf "$GAME"; exit 1; }
     fi
 fi
 XBE="$GAME/default.xbe"
 [ -e "$XBE" ] || XBE="$GAME/DEFAULT.XBE"
 
 # ── 3. is it this build of SSX On Tour? ─────────────────────────────────
-python3 -I - "$XBE" <<'EOF2'
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-if d[:4] != b"XBEH":
-    sys.exit(f"{sys.argv[1]} is not an Xbox executable")
-base, cert = struct.unpack_from("<I", d, 0x104)[0], struct.unpack_from("<I", d, 0x118)[0]
-tid = struct.unpack_from("<I", d, cert - base + 8)[0]
-name = d[cert - base + 0xC:cert - base + 0xC + 80].decode("utf-16-le", "replace").split("\0")[0]
-if tid != 0x45410082:
-    sys.exit(f"this is {name or 'another game'} (title {tid:08X}), not SSX On Tour (45410082)")
-n, at = struct.unpack_from("<II", d, 0x11C)
-for i in range(n):
-    _, va, _, raw, size, _ = struct.unpack_from("<IIIIII", d, at - base + i * 56)
-    if va == 0x11000:
-        h = 0xCBF29CE484222325
-        for b in d[raw:raw + size]:
-            h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-        if size != 0x2A0310 or h != 0xB8FA3A4C454898A5:
-            sys.exit("this is another build of SSX On Tour than the NTSC-U disc this project was made for "
-                     "(docs/BRINGUP.md says how to find the addresses for another build)")
-print(f"default.xbe: {name}, title {tid:08X}, NTSC-U build")
-EOF2
+python3 -I "$HERE/tools/check_xbe.py" "$XBE"
 
 # ── 4. toolkit, lift, build ─────────────────────────────────
 "$HERE/scripts/setup.sh"
