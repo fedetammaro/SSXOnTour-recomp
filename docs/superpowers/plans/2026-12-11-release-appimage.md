@@ -328,3 +328,29 @@ Result: the whole chain ran on the Deck inside the sniper image, and the built g
   instead of using my copied working tree; this tests the patch and gave the same tree. (2) The one-line
   Python fix above. (3) `regen.sh` was started in the background with `setsid nohup`; a first `nohup` attempt
   died with the SSH session. (4) Time per step is approximate, see above.
+
+### Task 6, Steps 1-2 (this PC, 2026-12-12): passed
+
+Result: the setup AppImage (HEAD dd179a9) built and installed a game that starts, from the rip folder and from the
+real `SSX on Tour.iso` (7.8 GB); a second start opens the installed settings window; a changed `bundle/VERSION`
+offers Update and the update keeps the settings. Setup page driven headless (SDL dummy driver + the Task 4
+`SDL_RenderPresent` shim): Build and Update were pressed on the page every time; Play was not (see below).
+
+- Isolation: real `HOME`, but `SSXOT_WORK`, `SSXOT_INSTALL` and `XDG_DATA_HOME` under `~/.cache/ssxot-e2e/`.
+  Note: podman's rootless image store lives under `XDG_DATA_HOME`, so the test `XDG_DATA_HOME` made the first run
+  pull the 3.9 GB image again into the test folder (removed with it). The real store and saves were not used.
+- Run 1, rip folder, page Build: 12 min 38 s in all, pull included. 2.0 GB install, 510 MB work folder.
+- Stop and close mid-build (step 6, container running): the dialog asked once, the page closed;
+  `podman ps -a` still listed the build container at the moment the launcher exited and showed none 5 s later.
+- Update (`VERSION` changed to `dd179a9-e2e`, bundle sources the same): the page said "A different version is
+  installed there. Update keeps your settings...", button "Update". Steps 2-5 skipped, steps 6-9 rerun: 10 min 32 s.
+  `bin/setup-version` changed; `bin/launcher.ini` sha256 identical before and after (a marker line added by hand
+  survived); no `.old`/`.new` left.
+- Run 4, real `.iso`, page Update (version back to `dd179a9`): 10 min 50 s, work folder grew to 2.4 GB (disc
+  contents extracted); the XBE in the work folder is byte-identical to the rip's `default.xbe`; settings kept.
+- Second start (installed version = bundle version): the AppImage opens the installed settings window directly.
+- Game start: `bin/ssxot_recomp` from the install folder, CLAUDE.md headless command, 60 s: still running
+  (rc 137), Vulkan device found, "Starting game...", 4180 ERROR lines and 39 "game file missing" lines, the same
+  as in Task 3's baseline, for both the folder-built and the iso-built install. `Play SSX On Tour.sh` was started
+  headless and its `ssxot_recomp` process was seen running; its own stdout stays empty (launcher `--play` execs it).
+- Screenshots: `.superpowers/sdd/2026-12-11-release-appimage/task-6-frames/` (idle, running, done, update).
