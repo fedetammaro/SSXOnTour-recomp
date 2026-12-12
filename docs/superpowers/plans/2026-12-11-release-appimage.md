@@ -269,4 +269,44 @@ after the swap).
 
 ## Results (filled in while executing)
 
-- Task 0:
+### Task 0 (feasibility gate on the Deck, 2026-12-12): passed, with one toolkit fix needed
+
+Result: the whole chain ran on the Deck inside the sniper image, and the built game started with the test
+`XDG_DATA_HOME`. One real problem: the toolkit does not run on the image's Python 3.9 (see below).
+
+- Image pull: about 2 min 15 s (log timestamps), 3.9 GB (`podman images`).
+- Peak disk: gate folder 2.5 GB (out-folder 2.0 GB of it, plus build and `src/recomp/gen`) + image 3.9 GB;
+  `/home` free space dropped by 6.3 GB in total (185.1 to 191.4 GB used). `podman system df`: images 4.3 GB.
+- Times (rough, from file timestamps; `time` output was lost in two of the logs):
+  `scripts/setup.sh` in the image: 1 s; `regen.sh` (all): about 4 min until it failed at the lift;
+  `regen.sh lift` after the fix: about 2 min; `build_portable.sh` (ninja, 191 steps): about 3.5 min;
+  `collect_libs.sh`: 0.4 s; `make_bundle.sh`: 4 s.
+  Binaries need GLIBC 2.29 (ssxot_recomp) and 2.15 (launcher).
+- capstone: `pip` is not in the image. Its Python 3.9.2 has no `ensurepip`, so `python3 -m venv` fails and
+  `setup.sh` takes its fallback: a pip-less venv plus the hash-checked wheel from files.pythonhosted.org
+  (the container had network). Output: "capstone ok". The venv must be made inside the image (Python 3.9),
+  not with the Deck's Python 3.14.
+- Failure and fix: `tools/recomp/function_split.py` (xboxrecomp-local.patch) annotates
+  `repl: str | Callable[[re.Match[str]], str]`, which Python 3.9 cannot evaluate (TypeError at import, in
+  `tools.recomp`). The disasm, func_id, abi_analysis and split steps passed. One line fixed it in the gate copy only:
+  `from __future__ import annotations` before the imports. No other 3.9 problem showed up in the lift.
+  Task 1 must put this in the toolkit patch (or the setup must use a newer Python).
+- Rootless podman: nothing refused. `podman pull`, `run -v ...:z` on a path under `~/.cache`, files written by
+  the container owned by `deck` afterwards, container network for the wheel: all worked. No sudo.
+- `build_portable.sh` and `make_bundle.sh` ran on the Deck host as they are (host has python3 3.14, `objdump`).
+  `regen.sh` needs `game/default.xbe` as a real file (not a link): the gate had a copy of the XBE (3.7 MB) and
+  `game/data` as a symlink to the real install (only read, by `cp -rL`). It writes `default_analysis.json` into
+  the gate's `game/`, never into `~/Games`.
+- Game start: `Play SSX On Tour.sh` from the out-folder, `XDG_DATA_HOME=~/.cache/ssxot-gate/data`,
+  `DISPLAY=:0`, 60 s timeout (exit 124 = still running when killed; no other `ssxot_recomp` was running).
+  Game Mode (gamescope) was active and its Xwayland accepted the window. The log shows the Vulkan device
+  (AMD Custom GPU 0932, RADV VANGOGH), the framebuffer window open and frames being drawn, then the game's
+  file probes ("game file missing" for `.viv|` entries, the same lines as in the real install's logs).
+  A fresh `data/xboxrecomp` save tree was made in the test folder. Not checked by eye: no screenshot.
+- Step 5: the `find -printf '%p %s %T@'` lists of `~/Games/SSX On Tour` and `~/.local/share/xboxrecomp`
+  (218 entries) before and after: diff empty. `~/.local/share/applications/ssxot-*.desktop` are from 2026-12-09
+  (not made by this run). The gate folder and the two list files were removed; the sniper image is kept.
+- Deviations: (1) `setup.sh` was run in the image and checked out the toolkit base and applied the patch itself,
+  instead of using my copied working tree; this tests the patch and gave the same tree. (2) The one-line
+  Python fix above. (3) `regen.sh` was started in the background with `setsid nohup`; a first `nohup` attempt
+  died with the SSH session. (4) Time per step is approximate, see above.
