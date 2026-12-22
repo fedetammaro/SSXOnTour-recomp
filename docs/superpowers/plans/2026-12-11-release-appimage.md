@@ -272,7 +272,8 @@ after the swap).
     Never press Build with "Install to" on `~/Games/SSX On Tour` (the page then says "A game is already installed
     there").
   - [ ] `~/Games/SSX On Tour/` and `~/.local/share/xboxrecomp/` unchanged.
-  - [ ] Cleanup: remove the test folders, the Steam shortcut and `~/.config/ssxot-setup/`, then
+  - [ ] Cleanup: remove the test folders, the Steam shortcut, `~/.config/ssxot-setup/` and
+    `~/.cache/ssxot-setup/` (the setup's work folder), then
     `XDG_DATA_HOME="$HOME/.cache/ssxot-gate/data" podman unshare sh -c 'umount "$HOME/.cache/ssxot-gate/data/containers/storage/overlay" 2>/dev/null; rm -rf "$HOME/.cache/ssxot-gate"'`.
     A plain `rm -rf`, and even a plain `podman unshare rm -rf`, fail with "Device or resource busy": podman
     bind-mounts the store's overlay folder on itself. Never `podman system reset`: its runroot is shared with the
