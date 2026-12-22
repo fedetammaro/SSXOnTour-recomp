@@ -48,10 +48,13 @@ copy (the translated code, the program, texture packs) stays on your machine; pl
 
 ## What works
 
-Tested on Fedora 44 with an AMD RX 6800 XT: the menus, The Tour, Quick Play races, the shops, controllers and
-keyboard, music and sound, saving and loading. Also played on a Steam Deck in Game Mode, from the portable folder
-(see [Play on another computer](#play-on-another-computer)): fullscreen on its 16:10 screen and on an external
-monitor.
+The menus, The Tour, Quick Play races and events, the shops, controllers and keyboard, music and sound, saving and
+loading. Tested on:
+
+- **Steam Deck**: in Game Mode, fullscreen on its 16:10 screen and on an external monitor.
+- **Fedora 44** with an AMD RX 6800 XT.
+
+The crash while a level loads, the clicks in the sound and the wrong Trick-Off results of earlier builds are fixed.
 
 Not supported yet:
 
@@ -62,24 +65,58 @@ Not supported yet:
 
 ## Get started
 
-### 1. Copy the game off your disc
+You need SSX On Tour for Xbox, **NTSC-U** (title ID `45410082`), copied off your own disc: a disc image (`.iso`), or a
+folder with `default.xbe` and `data/`. If your copy came from a softmodded Xbox and has a `default.xbe_orig` beside
+`default.xbe`, keep it there: that is the untouched file, and the setup uses it.
 
-You need SSX On Tour for Xbox, **NTSC-U** (title ID `45410082`): the `default.xbe` file and the `data/` folder from
-the disc. If your copy came from a softmodded Xbox and has a `default.xbe_orig`, that is the untouched file; the
-setup script uses it.
+Then pick one of two ways:
 
-### 2. Build
+- [Steam Deck and beginners](#steam-deck-and-beginners): download one file and press Build.
+- [From the source code](#from-the-source-code): for those who have, or want, the build tools.
+
+### Steam Deck and beginners
+
+<img src="docs/screenshots/setup.png" alt="The setup page: your game files, the folder to install to, and the Build button" width="420">
+
+The setup builds the game on your own computer, from your own game files. It needs about 10 GB of free space and an
+internet connection: the first time, it downloads 3.9 GB of build tools. On a Steam Deck the first build took about
+14 minutes.
+
+1. On a Steam Deck, switch to Desktop Mode and keep it plugged in.
+2. Download `SSX_On_Tour-setup-...-x86_64.AppImage` from the
+   [latest release](https://github.com/fedetammaro/SSXOnTour-recomp/releases/latest).
+3. Allow it to run: right-click it > Properties > Permissions > tick "Allow executing file as program" (the words
+   differ a little between desktops). Then open it.
+4. Under "Game files", choose your disc image or folder, then press **Build**. You can close the window to stop; the
+   next time, it goes on from the last finished step.
+5. Press **Play**.
+
+**To play in Game Mode:** in Desktop Mode, open Steam, choose Games > Add a Non-Steam Game > Browse, and pick
+`Play SSX On Tour.sh` in the folder you installed to (`Games/SSX On Tour` in your home folder, unless you changed it).
+
+**Settings and updates:** open the AppImage again for the settings. When a new version is out, open the new AppImage and
+press **Update**: your settings, mod order and saves stay.
+
+**On another Linux computer** you also need:
+
+- podman and Python 3. A Steam Deck has both; elsewhere, install them with your package manager, for example
+  `sudo apt install podman python3` on Ubuntu and Mint. The setup tells you if something is missing.
+- A graphics card and driver with Vulkan 1.3.
+
+**To free space afterwards,** you can delete `~/.cache/ssxot-setup` and run
+`podman rmi registry.gitlab.steamos.cloud/steamrt/sniper/sdk`. The next update downloads the build tools again.
+
+### From the source code
 
 ```bash
 git clone https://github.com/fedetammaro/SSXOnTour-recomp.git ssxot-recomp
 cd ssxot-recomp
-scripts/linux-setup.sh /path/to/your/game/files
+scripts/linux-setup.sh /path/to/your/game      # the folder, or the .iso file
 ```
 
-The setup script checks that your system has the build tools (and tells you which packages to install for your
-distribution), checks your game files, translates the game (about 5 minutes) and builds it.
-
-### 3. Play
+The script checks that your system has the build tools (and tells you which packages to install for your
+distribution), checks your game files, translates the game (about 5 minutes) and builds it. It needs the Vulkan headers
+1.4 or newer: Ubuntu 24.04 and Mint 22 have older ones, so use the setup AppImage there. Then:
 
 ```bash
 build-linux/launcher      # the settings window, then press Play
@@ -98,7 +135,7 @@ tools/play.sh             # or start the game straight away
 | Z / X / A / S | A / B / X / Y | Q / E | White / Black |
 | 1 / 3 | Left / right trigger | Arrow keys | D-pad |
 | Numpad 8 4 2 6 | Left stick | I J K L | Right stick |
-| F11 or Alt+Enter | Fullscreen | F3 | FPS counter |
+| F11 or Alt+Enter | Fullscreen | | |
 
 **Saves** go to `~/.local/share/xboxrecomp/UDATA/45410082/`.
 
@@ -117,52 +154,33 @@ include the newest log when you report a problem.
 
 ## Optional mods
 
-Mods are folders in `mods/`. Turn them on and set their order in the launcher's **Asset mods** list. All of them
-are off unless you turn them on. [docs/MODS.md](docs/MODS.md) has the details, and how to make your own.
+Mods are folders in `mods/`. Turn them on and set their order in the launcher's **Asset mods** list.
+[docs/MODS.md](docs/MODS.md) has the details, and how to make your own.
 
-### Upscaled textures
+The setup AppImage makes the first two from your game files, and turns the graphics menu on. If you built from the
+source code, make them with the two commands in [docs/MODS.md](docs/MODS.md#making-the-included-mods).
 
-The game's textures, upscaled 4x with Real-ESRGAN. You make the pack yourself, from your own copy:
-
-1. Play with `RECOMP_TEX_DUMP=texdump/ tools/play.sh` and visit everything you want covered (menus, courses,
-   riders). Each texture the game shows is saved to `texdump/`.
-2. Install [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan),
-   [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) and ImageMagick.
-3. Run `REALESRGAN=<Real-ESRGAN folder> BC7ENC=<bc7enc binary> tools/upscale_pack.sh texdump mods/upscaled`.
-   Add `realesrgan-x4plus` at the end for the general model; the default anime model is sharpest on menus and text.
-
-### Shop preview on highlight
-
-In the Barber, Clothing and Gear shops, highlighting an entry shows its first item on your rider straight away.
-Nothing is bought or equipped, and B puts your old look back. Make it from your own game files:
-
-```bash
-python3 tools/shop_preview_mod.py game mods
-```
-
-### Graphics menu
-
-Adds GRAPHICS to the game's Options menu: a page with the launcher's graphics settings, and a second one for CRT and
-Ink & Color. A change shows at once and is saved for the launcher too. Make it from your own game files, then turn on
-"Graphics settings in the Options menu":
-
-```bash
-python3 tools/graphics_menu_mod.py game mods
-```
+- **Graphics menu**: adds GRAPHICS to the game's Options menu, with the launcher's graphics settings and a second page
+  for CRT and Ink & Color. A change shows at once and is saved for the launcher too.
+- **Shop preview**: in the Barber, Clothing and Gear shops, highlighting an entry shows its first item on your rider
+  straight away. Nothing is bought or equipped, and B puts your old look back.
+- **Upscaled textures**: the game's textures, upscaled 4x with Real-ESRGAN. You make the pack yourself, from your own
+  copy, and you need this repository for it:
+  1. Collect the textures: start `Play and collect textures.sh` in the installed folder (or
+     `RECOMP_TEX_DUMP=texdump/ tools/play.sh` in this repository) and visit everything you want covered (menus,
+     courses, riders). Each texture the game shows is saved to `texdump/`.
+  2. Install [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan),
+     [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) and ImageMagick.
+  3. Run `REALESRGAN=<Real-ESRGAN folder> BC7ENC=<bc7enc binary> tools/upscale_pack.sh texdump mods/upscaled`, with
+     the paths of your `texdump` and `mods` folders. Add `realesrgan-x4plus` at the end for the general model; the
+     default anime model is sharpest on menus and text.
 
 ## Play on another computer
 
-`tools/portable/` builds one folder with the game, its libraries and start scripts, to copy to another Linux
-computer. The folder needs glibc 2.29 or newer (tested on Fedora 44, Ubuntu 22.04 and 24.04) and a Vulkan driver.
-It holds your game files, so keep it to yourself. The steps:
-
-1. `prepare_spv.sh`
-2. `build_portable.sh` (it builds in Valve's Steam Runtime "sniper" SDK, in podman)
-3. `collect_libs.sh`, in the same image
-4. `make_bundle.sh build-portable/out "<folder>"`
-
-The folder has `Play SSX On Tour.sh`, `SSX On Tour Settings.sh` (the launcher), and `Play and collect textures.sh`
-(for the upscaled textures above).
+The easiest way is to run the setup AppImage there too. You can also copy the folder it installed: it holds the game,
+its libraries and the start scripts, and needs only glibc 2.29 or newer and a Vulkan 1.3 driver. It holds your game files as well, so keep it to
+yourself. To make the same folder from the source code, see
+[docs/LINUX.md](docs/LINUX.md#one-folder-for-another-linux-machine).
 
 ## Building by hand
 
@@ -185,9 +203,8 @@ input, and a Vulkan renderer for the Xbox GPU.
 
 [docs/BRINGUP.md](docs/BRINGUP.md) lists every problem found on the way (memory layout, GPU, timers, USB, audio),
 its cause and its fix, and the tools that found them. The toolkit fixes are in `patches/xboxrecomp-local.patch`;
-the ones xboxrecomp does not have yet are offered upstream
-([#265](https://github.com/sp00nznet/xboxrecomp/pull/265) timers,
-[#266](https://github.com/sp00nznet/xboxrecomp/pull/266) audio).
+the timer fixes are now in xboxrecomp itself ([#265](https://github.com/sp00nznet/xboxrecomp/pull/265)), and the audio
+fixes are offered to it ([#266](https://github.com/sp00nznet/xboxrecomp/pull/266)).
 
 ## Credits
 
