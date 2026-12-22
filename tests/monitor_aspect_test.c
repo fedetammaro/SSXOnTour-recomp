@@ -1,5 +1,6 @@
 /* src/launcher/monitor_aspect.c: "Auto" aspect from the monitor's size, as
- * the game's RECOMP_ASPECT; nothing when the shape is unknown or not wide. */
+ * the game's RECOMP_ASPECT; nothing when the shape is unknown or not wide.
+ * The launcher window's height on that monitor, and how far its form scrolls. */
 #include "../src/launcher/monitor_aspect.h"
 
 #include <stdio.h>
@@ -25,6 +26,20 @@ int main(void)
     /* Unknown size. */
     CHECK(!monitor_aspect(0, 0, buf, sizeof buf) && !*buf);
     CHECK(!monitor_aspect(1920, -1, buf, sizeof buf) && !*buf);
+
+    /* The window: as high as its form, at most the usable screen. */
+    CHECK(window_fit(870, 1040) == 870);
+    CHECK(window_fit(870, 870) == 870);
+    CHECK(window_fit(870, 724) == 724);
+    CHECK(window_fit(870, 0) == 870);           /* unknown screen */
+    CHECK(window_fit(870, -5) == 870);
+
+    /* Scrolling stops at the form's two ends; a form that fits does not scroll. */
+    CHECK(scroll_clamp(100, 870, 724) == 100);
+    CHECK(scroll_clamp(-40, 870, 724) == 0);
+    CHECK(scroll_clamp(500, 870, 724) == 146);
+    CHECK(scroll_clamp(40, 870, 870) == 0);
+    CHECK(scroll_clamp(40, 400, 724) == 0);
 
     if (fails) return 1;
     puts("monitor_aspect_test: ok");

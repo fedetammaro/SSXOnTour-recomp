@@ -1109,7 +1109,10 @@ static int s_focus = W_NONE;                    /* the text field, when typing *
 static int s_open = W_NONE;                     /* the combo whose list is open */
 static SDL_Rect s_open_box;
 static const Choice *s_open_items;
-static int s_open_n, *s_open_sel;
+static int s_open_n, *s_open_sel, s_open_y;     /* s_open_y: the list's top */
+/* The settings form scrolls when the window, limited to the screen, is lower than it. */
+#define FOOT_H 50                               /* the fixed row with Play below it */
+static int s_view_h, s_form_h, s_scroll;        /* window height, form with that row, scrolled by */
 
 static int inside(int x, int y, int w, int h)
 {
@@ -1160,6 +1163,9 @@ static void combo(int id, int x, int y, int w, int h, const Choice *items, int n
         s_open_items = items;
         s_open_n = n;
         s_open_sel = sel;
+        s_open_y = y + h + 1;           /* below; above when only that is in view */
+        if (s_open_y + h * n > s_scroll + s_view_h - FOOT_H && y - 1 - h * n >= s_scroll)
+            s_open_y = y - 1 - h * n;
         s_click = 0;
     }
 }
@@ -1168,7 +1174,7 @@ static void combo(int id, int x, int y, int w, int h, const Choice *items, int n
 static void combo_list(void)
 {
     int x = s_open_box.x, w = s_open_box.w, row = s_open_box.h;
-    int y = s_open_box.y + s_open_box.h + 1, h = row * s_open_n;
+    int y = s_open_y, h = row * s_open_n;
     if (s_open == W_NONE)
         return;
     fill(x + 3, y + 3, w, h, C_SHADOW);
@@ -1190,7 +1196,7 @@ static void combo_list(void)
 static void combo_click(void)
 {
     int x = s_open_box.x, w = s_open_box.w, row = s_open_box.h;
-    int y = s_open_box.y + s_open_box.h + 1;
+    int y = s_open_y;
     if (s_open == W_NONE || !s_click)
         return;
     if (s_mx >= x && s_mx < x + w && s_my >= y && s_my < y + row * s_open_n)
@@ -1242,19 +1248,34 @@ static void setting_combo(int id, int x, int y, int w, int h, SettingId set, con
     combo(id, x, y, w, h, items[set], d->n, &s_set[set]);
 }
 
-/* Lays out and draws the whole form; returns its height. Actions are taken
- * here as their widgets report clicks. */
+static void scroll_to(int y)
+{
+    int to = scroll_clamp(y, s_form_h, s_view_h);
+    if (to != s_scroll)
+        s_open = W_NONE;                /* an open list does not move along */
+    s_scroll = to;
+}
+
+/* Lays out and draws the whole form, scrolled, and the fixed row with Play;
+ * returns the height that shows it all. Actions are taken here as their
+ * widgets report clicks. */
 static int draw_form(int *want_play)
 {
     const int L = 20, CX = 160, CW = 300, RH = 26;
     static char auto_res[96], auto_aspect[96];
-    int y = 14, i;
+    int y = 14, i, foot, my = s_my;
     SDL_DisplayMode dm;
+    SDL_Rect view;
     int have_dm;
 
-    combo_click();
+    s_scroll = scroll_clamp(s_scroll, s_form_h, s_view_h);
+    foot = s_view_h - FOOT_H;
+    s_my = my >= foot ? INT_MIN : my + s_scroll;    /* the fixed row covers the form */
     color(C_BG);
     SDL_RenderClear(s_ren);
+    view = (SDL_Rect){0, -S(s_scroll), S(WIN_W), S(s_scroll + s_view_h)};
+    SDL_RenderSetViewport(s_ren, &view);
+    combo_click();
 
     text(s_title, "SSX On Tour", L, y, C_TEXT, 0, 0);
     text(s_font, "static recompilation for Linux", L + text_w(s_title, "SSX On Tour") + 12,
@@ -1363,16 +1384,24 @@ static int draw_form(int *want_play)
                       "The keyboard always works as player 1 (keys.ini).",
               L, y, C_DIM, 0, WIN_W - 2 * L);
     y += 14;
-
-    if (button(L, y, 110, 32, "Open logs", 0, 1))
-        open_logs();
-    if (button(WIN_W - L - 130, y, 130, 32, "Play", 1, s_game_ok) && s_game_ok)
-        *want_play = 1;
-    y += 32 + 18;
-
     combo_list();
+
+    SDL_RenderSetViewport(s_ren, NULL);
+    s_my = my;
+    s_form_h = y + FOOT_H;
+    fill(0, foot, WIN_W, FOOT_H, C_BG);
+    if (s_form_h > s_view_h) {
+        int thumb = foot * foot / y;
+        fill(0, foot, WIN_W, 1, C_DISABLED);
+        fill(WIN_W - 8, s_scroll * (foot - thumb) / (s_form_h - s_view_h), 5, thumb, C_BORDER);
+        foot += 9;
+    }
+    if (button(L, foot, 110, 32, "Open logs", 0, 1))
+        open_logs();
+    if (button(WIN_W - L - 130, foot, 130, 32, "Play", 1, s_game_ok) && s_game_ok)
+        *want_play = 1;
     s_click = 0;
-    return y;
+    return s_form_h;
 }
 
 /* The setup page (--setup); returns its height. */
@@ -1540,6 +1569,7 @@ static void update_scale(void)
     int ww, wh, rw, rh;
     float sc;
     SDL_GetWindowSize(s_win, &ww, &wh);
+    s_view_h = wh;
     SDL_GetRendererOutputSize(s_ren, &rw, &rh);
     sc = ww > 0 ? (float)rw / ww : 1;
     if (sc < 1)
@@ -1548,6 +1578,28 @@ static void update_scale(void)
         s_scale = sc;
         make_fonts();
     }
+}
+
+/* Sizes the window to a form this high, or to the screen between its panels if that is less. */
+static void fit_window(int form)
+{
+    SDL_Rect r;
+    int x, top = 0, bottom = 0, usable = 0, h;
+    if (SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(s_win), &r) == 0) {
+        /* The title bar's height is known only once the window shows: 32 until then. */
+        if (SDL_GetWindowBordersSize(s_win, &top, NULL, &bottom, NULL) != 0 || top <= 0)
+            top = 32;
+        usable = r.h - top - bottom;
+    }
+    h = window_fit(form, usable);
+    if (h == s_view_h)
+        return;
+    SDL_SetWindowSize(s_win, WIN_W, h);
+    if (h < form) {
+        SDL_GetWindowPosition(s_win, &x, NULL);
+        SDL_SetWindowPosition(s_win, x, r.y + top);
+    }
+    s_view_h = h;
 }
 
 /* ---- main ---------------------------------------------------------------- */
@@ -1642,8 +1694,9 @@ int main(int argc, char **argv)
         /* Size the window to the form: one layout pass while hidden. */
         int dummy = 0;
         height = s_setup_mode ? draw_setup() : draw_form(&dummy);
-        SDL_SetWindowSize(s_win, WIN_W, height);
-        SDL_SetWindowPosition(s_win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        fit_window(height);
+        if (s_view_h == height)
+            SDL_SetWindowPosition(s_win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
         SDL_ShowWindow(s_win);
     }
 
@@ -1663,6 +1716,9 @@ int main(int argc, char **argv)
                     want_close = 1;
                 else if (e.window.event == SDL_WINDOWEVENT_LEAVE)
                     s_mx = s_my = -1;
+                break;
+            case SDL_MOUSEWHEEL:
+                scroll_to(s_scroll - 40 * e.wheel.y);
                 break;
             case SDL_MOUSEMOTION:
                 s_mx = e.motion.x;
@@ -1690,6 +1746,9 @@ int main(int argc, char **argv)
                         SDL_StopTextInput();
                     } else
                         want_close = 1;
+                } else if (e.key.keysym.sym == SDLK_PAGEUP || e.key.keysym.sym == SDLK_PAGEDOWN) {
+                    int page = s_view_h - FOOT_H - 40;
+                    scroll_to(s_scroll + (e.key.keysym.sym == SDLK_PAGEUP ? -page : page));
                 } else if (buf && e.key.keysym.sym == SDLK_BACKSPACE) {
                     size_t n = strlen(buf);
                     if (e.key.keysym.mod & KMOD_CTRL)
@@ -1731,9 +1790,9 @@ int main(int argc, char **argv)
         {
             int h = s_setup_mode ? draw_setup() : draw_form(&want_play);
             SDL_RenderPresent(s_ren);
-            if (h != height) {          /* the status line wrapped differently */
+            if (h != height || h > s_view_h) {  /* the status line wrapped differently, or the title bar is known now */
                 height = h;
-                SDL_SetWindowSize(s_win, WIN_W, height);
+                fit_window(h);
             }
         }
         if (want_play)
