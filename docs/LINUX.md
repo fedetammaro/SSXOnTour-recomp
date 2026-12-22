@@ -1,5 +1,8 @@
 # Linux build
 
+To play without the build tools, use the setup AppImage (README, "Steam Deck and beginners"). This page is for
+building from the source code.
+
 One command does all of it, from your rip folder or disc image (it checks the
 dependencies and says what to install):
 
@@ -21,16 +24,16 @@ build-linux/launcher                      # or: the settings window, then Play
 `build-linux/launcher` (src/launcher/launcher_sdl.c, SDL2 + SDL2_ttf +
 fontconfig; skipped by CMake when those are missing) is the Windows launcher's
 counterpart. It uses the same `launcher.ini` next to it and the same `RECOMP_*` hand-off, but shows only the
-settings this game honours (resolution, anti-aliasing, texture filtering, CRT, Ink & Color, intro movies, log
-detail, mods). "Auto" resolution comes from the desktop the launcher is on, and `RECOMP_USB_PADS` comes from the
-number of controllers. There are no Fullscreen, FPS counter or 5.1 rows, because the Linux game window and audio
-don't support them yet. The folder picker is zenity
+settings this game honours (resolution, aspect ratio, anti-aliasing, texture filtering, fullscreen, HUD position,
+CRT, Ink & Color, intro movies, log detail, mods). "Auto" resolution comes from the desktop the launcher is on, and
+`RECOMP_USB_PADS` comes from the number of controllers. There are no FPS counter or 5.1 rows, because the Linux game
+window and audio don't support them yet. The folder picker is zenity
 or kdialog, and you can also type the path. The game starts in the launcher's
 folder, or its parent when `game/` is there (`build-linux/` in this tree, `bin/` in the
 one-folder build). Without a terminal, its output goes to `logs/` beside the game folder.
 
 Deps: `tools/linux/install_deps.sh` in the toolkit (SDL2, libepoxy, OpenSSL),
-plus the Vulkan headers and glslc for the renderer (Arch: `vulkan-headers`,
+plus the Vulkan headers (1.4 or newer; Ubuntu 24.04 has 1.3) and glslc for the renderer (Arch: `vulkan-headers`,
 `shaderc`; Fedora: `vulkan-headers vulkan-loader-devel glslc`). Tested on
 aarch64 (Asahi) with GCC 16, on x86-64 (Arch, GCC, NVIDIA RTX 4080 SUPER),
 and on x86-64 Fedora 44 (KDE Plasma, Wayland, GCC 16, AMD RX 6800 XT on
@@ -73,21 +76,9 @@ RADV. The SSX 3 build this came from was checked in races the same way. The game
 device, because loaders before 1.4 do not export it (the game stopped at its first draw with `undefined symbol`),
 and uses `VK_KHR_push_descriptor` on a Vulkan 1.3 driver.
 
-## Status x86-64 (2026-10-20)
+## How it works on Linux
 
-Boot -> menus -> race load -> briefing in ~15 s with `RECOMP_AUTONAV=race`, then
-the race at a steady 60 FPS (p99 ~19 ms) on the Vulkan renderer. Three fresh
-system dirs in a row booted to the frontend. Not yet checked by hand: playing
-with the keyboard or a pad, audio by ear.
-
-## Status (2026-10-14)
-
-Boots through intro to the menus on aarch64 (Asahi, M2) with a window (SDL2,
-`RECOMP_FB_WINDOW`, default in main.c). Not yet checked: playing, audio, input,
-speed. Run with `timeout -s KILL` (plain `timeout` leaves the process behind).
-
-What makes it work on POSIX:
-
+- Audio: an SDL2 audio queue behind the `xa2_*` interface (apu_xaudio2.c).
 - `src/mmio_posix.c`: SIGSEGV handler decodes the host load/store for APU / OHCI
   registers (device callbacks, `xbox_OhciMmioAccess`) and steps over it.
   aarch64: LDP/STP, SIMD and exclusives are declined. x86-64: moves,
@@ -111,5 +102,4 @@ What makes it work on POSIX:
 ## Not ported
 
 - `RECOMP_WATCH` (hardware watchpoints), Toolhelp-based dumps.
-- Audio: SDL2 audio queue behind the `xa2_*` interface (apu_xaudio2.c), not checked by ear. Gamepad/keyboard: untested.
 - SEH (`RtlUnwind`, `RaiseException`) is a shim in `win32_compat.c`.

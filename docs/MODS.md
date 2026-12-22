@@ -38,6 +38,16 @@ mods/
 
 Mods ship only their own work: no files from the game.
 
+## Making the included mods
+
+The setup AppImage makes `graphics-menu` and `shop-preview` by itself. In a clone, make them from your own game files,
+then turn them on in the launcher:
+
+```bash
+python3 tools/graphics_menu_mod.py game mods
+python3 tools/shop_preview_mod.py game mods
+```
+
 ## Upscaled textures
 
 `tools/upscale_pack.sh DUMP MOD [MODEL]` turns a `RECOMP_TEX_DUMP` folder into a texture mod: Real-ESRGAN
