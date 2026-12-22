@@ -5,7 +5,8 @@ not an emulator: the game's own code is translated to C on your machine and buil
 
 ![The same moment of a race at 480p, as on the Xbox, and at 1080p with anti-aliasing, anisotropic filtering and the upscaled textures mod](docs/screenshots/compare-race.jpg)
 
-**You need your own copy of the game.** This repository contains no game code or data. Everything made from your
+**You need your own copy of the game: the North American (NTSC-U) Xbox version**
+([how to check yours](#which-version-of-the-game)). This repository contains no game code or data. Everything made from your
 copy (the translated code, the program, texture packs) stays on your machine; please don't share it.
 
 ## What you get
@@ -65,14 +66,35 @@ Not supported yet:
 
 ## Get started
 
-You need SSX On Tour for Xbox, **NTSC-U** (title ID `45410082`), copied off your own disc: a disc image (`.iso`), or a
-folder with `default.xbe` and `data/`. If your copy came from a softmodded Xbox and has a `default.xbe_orig` beside
-`default.xbe`, keep it there: that is the untouched file, and the setup uses it.
-
-Then pick one of two ways:
+First check that you have the [right version of the game](#which-version-of-the-game). Then pick one of two ways:
 
 - [Steam Deck and beginners](#steam-deck-and-beginners): download one file and press Build.
 - [From the source code](#from-the-source-code): for those who have, or want, the build tools.
+
+### Which version of the game
+
+| | |
+| --- | --- |
+| Game | SSX On Tour for the original **Xbox** (not PlayStation 2, GameCube or PSP) |
+| Region | **North America (NTSC-U)**. PAL (European) discs do not work |
+| Title ID | `45410082`, also written `EA-130` |
+
+Copy it off your own disc, as one of:
+
+- a disc image (`.iso`), either the full disc or only its game partition (often called an XISO);
+- a folder with `default.xbe` and `data/`. If your copy came from a softmodded Xbox and has a `default.xbe_orig` beside
+  `default.xbe`, keep it there: that is the untouched file, and the setup uses it.
+
+The setup checks the version before it builds anything, and tells you if yours is a different one. To check it yourself,
+compare your file with the ones this project was made from (`sha256sum <file>` prints the SHA-256):
+
+| File | Size in bytes | Hashes |
+| --- | --- | --- |
+| Full disc image (`.iso`) | 7,825,162,240 | SHA-256 `ab2b6b81d1ec5fc975daa77076919b91eca741bfbba483b5844d5f4b0ded3391`<br>SHA-1 `8671ec6451de1be4216b668346efb6a5345daded`<br>MD5 `2ab6dd52d87911fd38f6212cc0319b08` |
+| `default.xbe` | 3,739,648 | SHA-256 `09ddf99e8dc6a0ad1b63853103f0aa22ac1e1b5e24aa8bdf114af18285c82903`<br>SHA-1 `4c13bad4ef9c0e30442287ba591c03a1299aa6bb`<br>MD5 `4d96ab8abddd7d587406c6903b13a77a` |
+
+**A different hash does not mean that your copy won't work.** A game-partition image or a softmodded `default.xbe` has
+other hashes and is fine: the setup compares only the game's code, not the whole file.
 
 ### Steam Deck and beginners
 
