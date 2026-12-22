@@ -111,7 +111,8 @@ void setup_pick_install(char *dir, size_t n, const char *version)
         snprintf(dir + len, n - len, "%sSSX On Tour", len && dir[len - 1] == '/' ? "" : "/");
 }
 
-int setup_remembered_install(char *out, size_t n)
+/* The path the driver wrote to a file in its config folder; 1 when it still exists. */
+static int remembered(const char *file, int dir_only, char *out, size_t n)
 {
     char path[PATH_MAX], line[PATH_MAX];
     const char *conf = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
@@ -119,9 +120,9 @@ int setup_remembered_install(char *out, size_t n)
     FILE *f;
     int ok;
     if (conf && *conf)
-        snprintf(path, sizeof path, "%s/ssxot-setup/install-path", conf);
+        snprintf(path, sizeof path, "%s/ssxot-setup/%s", conf, file);
     else
-        snprintf(path, sizeof path, "%s/.config/ssxot-setup/install-path", home ? home : "");
+        snprintf(path, sizeof path, "%s/.config/ssxot-setup/%s", home ? home : "", file);
     if (!(f = fopen(path, "r")))
         return 0;
     ok = fgets(line, sizeof line, f) != NULL;
@@ -129,8 +130,12 @@ int setup_remembered_install(char *out, size_t n)
     if (!ok)
         return 0;
     line[strcspn(line, "\r\n")] = 0;
-    if (!*line || stat(line, &st) != 0 || !S_ISDIR(st.st_mode) || strlen(line) >= n)
+    if (!*line || stat(line, &st) != 0 || (dir_only && !S_ISDIR(st.st_mode)) || strlen(line) >= n)
         return 0;
     memcpy(out, line, strlen(line) + 1);
     return 1;
 }
+
+int setup_remembered_install(char *out, size_t n) { return remembered("install-path", 1, out, n); }
+
+int setup_remembered_game(char *out, size_t n) { return remembered("game-path", 0, out, n); }

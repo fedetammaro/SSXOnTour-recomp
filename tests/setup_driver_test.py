@@ -442,6 +442,26 @@ def test_remembers_install_folder():
     check(rc == 0 and os.path.isfile(conf) and open(conf).read() == w2.install + '\n', 'remember, ~/.config: rc %d' % rc)
 
 
+def test_remembers_game_files():
+    # the setup page fills "Game files" in from ${XDG_CONFIG_HOME:-~/.config}/ssxot-setup/game-path
+    w = World()
+    conf = os.path.join(w.root, "config 'home'", 'ssxot-setup', 'game-path')
+    xbe(os.path.join(w.game, 'default.xbe'), 0x12345678, 'Another game')
+    rc, _ = w.run()
+    check(rc == 1 and not os.path.exists(conf), 'game path: written for the wrong game')
+    w = World()
+    conf = os.path.join(w.root, "config 'home'", 'ssxot-setup', 'game-path')
+    rc, _ = w.run(STUB_PULL_RC='125')  # stopped after the check, before the long steps
+    check(rc == 1 and os.path.isfile(conf) and open(conf).read() == os.path.realpath(w.game) + '\n',
+          'game path: %r' % (open(conf).read() if os.path.isfile(conf) else None))
+    # a config folder that cannot be written does not stop the setup
+    w2 = World()
+    blocker = os.path.join(w2.root, 'a file')
+    open(blocker, 'w').close()
+    rc, _ = w2.run(XDG_CONFIG_HOME=blocker)
+    check(rc == 0, 'game path, no config folder: exit %d\n%s' % (rc, w2.out))
+
+
 if __name__ == '__main__':
     for name, f in list(globals().items()):
         if name.startswith('test_'):

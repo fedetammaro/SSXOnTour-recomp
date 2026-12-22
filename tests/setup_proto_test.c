@@ -90,7 +90,7 @@ int main(void)
 
     /* What the folder holds: the setup page's words for it. */
     {
-        char sub[400], play[400], conf[400], dir[300], got[PATH_MAX];
+        char sub[400], play[400], conf[400], dir[300], got[PATH_MAX], iso[600];
         CHECK(setup_install_kind(root, "1.2") == SI_FOREIGN);     /* no Play script: not an install (as the driver) */
         snprintf(play, sizeof play, "%s/Play SSX On Tour.sh", root);
         put(play, "#!/bin/sh\n");
@@ -153,6 +153,23 @@ int main(void)
         CHECK(setup_remembered_install(got, sizeof got) && !strcmp(got, dir));
         rmdir(dir);                                                 /* the folder is gone: not used */
         CHECK(!setup_remembered_install(got, sizeof got));
+        unlink(play);
+        /* The game files the last setup used, in game-path beside it: a folder or a disc image. */
+        CHECK(!setup_remembered_game(got, sizeof got));             /* no file */
+        snprintf(play, sizeof play, "%s/game-path", sub);
+        snprintf(iso, sizeof iso, "%s/Games SD/SSX On Tour.iso", root);
+        snprintf(got, sizeof got, "%s\n", iso);
+        put(play, got);
+        CHECK(!setup_remembered_game(got, sizeof got));             /* the image is gone: not used */
+        put(iso, "x");
+        CHECK(setup_remembered_game(got, sizeof got) && !strcmp(got, iso));
+        CHECK(!setup_remembered_game(got, 8));                      /* too long for the caller */
+        unlink(iso);
+        mkdir(iso, 0755);
+        CHECK(setup_remembered_game(got, sizeof got) && !strcmp(got, iso));
+        rmdir(iso);
+        put(play, "");
+        CHECK(!setup_remembered_game(got, sizeof got));             /* an empty file */
         unlink(play);
         rmdir(sub);
         rmdir(conf);

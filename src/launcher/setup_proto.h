@@ -29,4 +29,7 @@ void setup_pick_install(char *dir, size_t n, const char *version);
  * ${XDG_CONFIG_HOME:-$HOME/.config}/ssxot-setup/install-path). 1 when it is named and still exists. */
 int setup_remembered_install(char *out, size_t n);
 
+/* The game files (a folder or a disc image) the last setup used, from game-path beside it. */
+int setup_remembered_game(char *out, size_t n);
+
 #endif

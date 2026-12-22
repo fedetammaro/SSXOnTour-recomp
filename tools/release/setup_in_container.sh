@@ -22,6 +22,7 @@ PODMAN="${PODMAN:-podman}"
 MIN_GB="${SSXOT_MIN_FREE_GB:-10}"
 VERSION="${SSXOT_VERSION:-$(cat "$BUNDLE/VERSION" 2>/dev/null || echo dev)}"
 IMG="${SNIPER_IMAGE:-registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest}"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ssxot-setup"   # what the next start remembers
 TOTAL=9
 
 if ! mkdir -p "$WORK" 2>/dev/null; then
@@ -202,6 +203,11 @@ if begin 4 "Checking the game files"; then
     finish 4
 fi
 
+# The setup page fills "Game files" in from this on its next start.
+if ! { mkdir -p "$CONF" && printf '%s\n' "$GAME_SRC" > "$CONF/game-path"; }; then
+    say "Could not write $CONF/game-path: the next start does not fill the game files in."
+fi
+
 # ── 5. the Steam Runtime image ─────────────────────────────────────────
 if ! "$PODMAN" image exists "$IMG" 2>/dev/null; then rm -f "$WORK/done-5"; fi
 if begin 5 "Downloading the build tools (about 4 GB, a few minutes)" "$IMG"; then
@@ -273,7 +279,6 @@ if [ -d "$OLD" ]; then carry_over "$OLD" "$INSTALL"; rm -rf "$OLD"; fi
 rm -f "$SWAP_MARK"
 printf '%s\n' "$VERSION" > "$INSTALL/bin/setup-version"
 # The AppImage opens this install on its next start (AppRun), wherever it is.
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ssxot-setup"
 if ! { mkdir -p "$CONF" && printf '%s\n' "$INSTALL" > "$CONF/install-path"; }; then
     say "Could not write $CONF/install-path: the next start shows the setup page, with Install to on the default folder."
 fi

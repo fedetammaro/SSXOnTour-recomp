@@ -994,6 +994,7 @@ static void setup_init(const char *bundle)
         snprintf(s_work, sizeof s_work, "%s", v);
     else
         snprintf(s_work, sizeof s_work, "%s/.cache/ssxot-setup", home ? home : "");
+    setup_remembered_game(s_path, sizeof s_path);
     s_setup_mode = 1;
     update_status();
 }
