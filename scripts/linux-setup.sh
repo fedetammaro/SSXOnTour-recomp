@@ -55,6 +55,21 @@ if [ ${#missing[@]} -gt 0 ]; then
     exit 1
 fi
 
+# The renderer needs the Vulkan 1.4 headers. No package to suggest: an older distribution has only its own.
+# shellcheck disable=SC2046  # pkg-config's flags are separate words
+if ! cc $(pkg-config --cflags vulkan) -fsyntax-only -x c - 2>/dev/null <<'EOF'
+#include <vulkan/vulkan.h>
+#ifndef VK_API_VERSION_1_4
+#error older than 1.4
+#endif
+EOF
+then
+    echo "The Vulkan headers 1.4 or newer are needed, and yours are older (Ubuntu 24.04 and Mint 22 have 1.3)." >&2
+    echo "Use the setup AppImage instead, it brings its own build tools:" >&2
+    echo "  https://github.com/fedetammaro/SSXOnTour-recomp/releases/latest" >&2
+    exit 1
+fi
+
 # ── 2. the game files ───────────────────────────────────────────────────
 GAME="$HERE/game"
 if [ -L "$GAME" ] && [ ! -e "$GAME" ]; then

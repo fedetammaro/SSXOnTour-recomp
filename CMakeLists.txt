@@ -295,6 +295,8 @@ else()
     add_test(NAME release_tree_test COMMAND bash ${CMAKE_SOURCE_DIR}/tests/release_tree_test.sh)
     # Which install the setup AppImage opens (tools/release/AppRun).
     add_test(NAME apprun_test COMMAND bash ${CMAKE_SOURCE_DIR}/tests/apprun_test.sh)
+    # The desktop setup script's Vulkan headers check (scripts/linux-setup.sh).
+    add_test(NAME linux_setup_test COMMAND bash ${CMAKE_SOURCE_DIR}/tests/linux_setup_test.sh)
 endif()
 
 # ── Game-specific additions ─────────────────────────────────────
