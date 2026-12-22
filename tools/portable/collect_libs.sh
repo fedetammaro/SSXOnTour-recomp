@@ -4,6 +4,8 @@
 #
 #   collect_libs.sh BUILD_DIR OUT
 #
+# LAUNCHER_ONLY=1: the launcher and its libraries only (the setup AppImage).
+#
 # Kept from the machine, never bundled: glibc, the Vulkan loader, and the display
 # and sound stack (X11, xcb, Wayland, DRM, GL/EGL, ALSA, PulseAudio), which must
 # match the machine. SDL2 here is sdl2-compat and loads SDL3 at run time, which
@@ -11,10 +13,11 @@
 set -e
 B=${1:?build dir}; OUT=${2:?out dir}
 rm -rf "$OUT" && mkdir -p "$OUT/bin" "$OUT/lib"
-cp "$B/ssxot_recomp" "$B/launcher" "$OUT/bin/"
+cp "$B/launcher" "$OUT/bin/"
+[ "${LAUNCHER_ONLY:-}" = 1 ] || cp "$B/ssxot_recomp" "$OUT/bin/"
 sdl3=/usr/lib/x86_64-linux-gnu/libSDL3.so.0
 [ -e "$sdl3" ] || { echo "no $sdl3 in this image: sdl2-compat would find no SDL3 on the player's machine" >&2; exit 1; }
-{ ldd "$OUT/bin/ssxot_recomp" "$OUT/bin/launcher"; echo " x => $sdl3 (0)"; ldd "$sdl3"; } \
+{ ldd "$OUT"/bin/*; echo " x => $sdl3 (0)"; ldd "$sdl3"; } \
     | awk '/=> \//{print $3}' | sort -u | while read so; do
     case $(basename "$so") in
         libc.so*|libm.so*|libpthread.so*|libdl.so*|librt.so*|ld-linux*|libresolv.so*|libutil.so*) ;;

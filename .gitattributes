@@ -22,3 +22,6 @@
 # Byte for byte: upstream files with CRLF lines (tools/recomp/test_flag_join.py)
 # appear in its context, and LF-normalising them stops it applying.
 patches/xboxrecomp-local.patch -text
+
+# Not in git archive (the AppImage bundle): the README's game screenshots
+docs/screenshots export-ignore

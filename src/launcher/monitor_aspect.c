@@ -1,4 +1,4 @@
-/* The launcher's "Auto" aspect ratio (monitor_aspect.h). */
+/* The launcher's "Auto" aspect ratio and window height (monitor_aspect.h). */
 #include "monitor_aspect.h"
 
 #include <stdio.h>
@@ -13,4 +13,15 @@ int monitor_aspect(int w, int h, char *buf, size_t n)
     if (wide && n)
         snprintf(buf, n, "%.4f", a);
     return wide;
+}
+
+int window_fit(int form, int usable)
+{
+    return usable > 0 && usable < form ? usable : form;
+}
+
+int scroll_clamp(int scroll, int form, int view)
+{
+    int max = form > view ? form - view : 0;
+    return scroll < 0 ? 0 : scroll > max ? max : scroll;
 }
