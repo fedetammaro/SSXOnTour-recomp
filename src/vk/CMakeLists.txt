@@ -68,6 +68,9 @@ vkr_shader(frag scene)
 # with MSAA the depth it reads is multisampled
 vkr_shader_variant(frag scene scene_frag_ms MS_DEPTH)
 
+# The shaders alone (tools/portable/prepare_spv.sh): vkr.c needs the Vulkan 1.4 headers, they do not.
+add_custom_target(vkr_shaders DEPENDS ${VKR_HEADERS})
+
 add_library(vkr STATIC vkr.c ${VKR_HEADERS})
 # vkr_backend.c is added by the game build (needs the toolkit headers).
 target_include_directories(vkr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${VKR_GEN}")
